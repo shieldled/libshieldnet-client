@@ -1,0 +1,9 @@
+build/
+
+# MkDocs output
+/site/
+
+# Internal planning notes: kept locally, not in the repository
+/plans/
+.claude/
+.serena/

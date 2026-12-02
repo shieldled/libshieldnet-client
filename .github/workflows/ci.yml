@@ -1,0 +1,136 @@
+# Copyright (c) 2025-2026 BlackShield LDA
+# SPDX-License-Identifier: Apache-2.0
+name: libshieldnet-client
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  LIBSHIELDNET_REF: "1d040d80dd6685cfbd44e316ff8e1e2649dec8c6"  # shieldled/libshieldnet v1.1.0, 2026-12-02; keep in step with README.md (ci/run.sh checks)
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# Linux and Windows; macOS is deferred. The Linux jobs run in a stock ubuntu:24.04
+# container set up by libshieldnet's ci/install-deps.sh (libsodium >= 1.0.19), as in
+# libshieldnet's CI. Windows: a MinGW-w64 cross build tested under Wine (ci/run.sh
+# windows, after ci/install-deps-windows.sh), and the job of record on windows-2022 with
+# MSYS2 UCRT64 (ci/run.sh windows-native). libshieldnet (shieldled/libshieldnet, public) is checked out at
+# the commit pinned in LIBSHIELDNET_REF; the pin is bumped together with the README's
+# "Built against" line. Reproduce a job locally
+# from the repository root, with libshieldnet checked out at LIBSHIELDNET_REF next to this
+# repository and this checkout named libshieldnet-client:
+#   docker run --rm -v "$PWD/..":/src -w /src/libshieldnet-client ubuntu:24.04 sh -c \
+#       '../libshieldnet/ci/install-deps.sh && CC=clang ci/run.sh plain'
+#   docker run --rm -v "$PWD/..":/src -w /src/libshieldnet-client ubuntu:24.04 sh -c \
+#       'ci/install-deps-windows.sh && SHIELDNET_DIR=../libshieldnet ci/run.sh windows'
+
+jobs:
+  build-test:
+    name: ${{ matrix.mode }} (${{ matrix.cc }})
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-24.04"') }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { mode: plain, cc: gcc }
+          - { mode: plain, cc: clang }
+          - { mode: asan,  cc: gcc }
+          - { mode: asan,  cc: clang }
+          - { mode: tsan,  cc: gcc }
+          - { mode: tsan,  cc: clang }
+          - { mode: release, cc: gcc }
+          - { mode: release, cc: clang }
+          - { mode: static,  cc: gcc }
+          - { mode: static,  cc: clang }
+    container:
+      image: mirror.gcr.io/library/ubuntu:24.04
+      # SYS_PTRACE: LeakSanitizer. seccomp unconfined: setarch -R for TSan.
+      options: --cap-add=SYS_PTRACE --security-opt seccomp=unconfined
+    env:
+      CC: ${{ matrix.cc }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out libshieldnet
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: shieldled/libshieldnet
+          ref: ${{ env.LIBSHIELDNET_REF }}
+          path: libshieldnet
+      - name: Cache libsodium
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local
+          key: libsodium-1.0.20-ubuntu24.04-${{ hashFiles('libshieldnet/ci/install-deps.sh') }}
+      - name: Install dependencies
+        run: libshieldnet/ci/install-deps.sh
+      - name: Build and test
+        env:
+          SHIELDNET_DIR: ${{ github.workspace }}/libshieldnet
+        run: ci/run.sh ${{ matrix.mode }}
+
+  windows:
+    name: windows (MinGW-w64 cross build, tests under Wine)
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-24.04"') }}
+    timeout-minutes: 30
+    container:
+      image: mirror.gcr.io/library/ubuntu:24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out libshieldnet
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: shieldled/libshieldnet
+          ref: ${{ env.LIBSHIELDNET_REF }}
+          path: libshieldnet
+      - name: Cache MinGW-w64 libsodium
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/x86_64-w64-mingw32
+          key: libsodium-1.0.20-mingw64-ubuntu24.04-${{ hashFiles('ci/install-deps-windows.sh') }}
+      - name: Install dependencies
+        run: ci/install-deps-windows.sh
+      - name: Build and test
+        env:
+          SHIELDNET_DIR: ${{ github.workspace }}/libshieldnet
+        run: ci/run.sh windows
+
+  # The job of record for Windows: native, MSYS2's UCRT64 toolchain and libsodium.
+  windows-native:
+    name: windows (native, MSYS2 UCRT64)
+    runs-on: windows-2022
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: msys2 {0}
+    env:
+      CMAKE_GENERATOR: Ninja
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out libshieldnet
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: shieldled/libshieldnet
+          ref: ${{ env.LIBSHIELDNET_REF }}
+          path: libshieldnet
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            diffutils
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-libsodium
+      - name: Build and test
+        run: SHIELDNET_DIR="$(pwd)/libshieldnet" ci/run.sh windows-native

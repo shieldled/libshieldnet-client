@@ -1,0 +1,30 @@
+libshieldnet-client
+Copyright (c) 2025-2026 BlackShield LDA
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It is built together with, and its binaries contain, the following components.
+
+mdns (The Unlicense, public domain)
+  2017 Mattias Jansson, https://github.com/mjansson/mdns
+  vendor/mdns/mdns.h, pinned commit in vendor/mdns/VERSION
+
+libsodium (ISC License)
+  https://libsodium.org
+  Linked from the system and not redistributed here. A build linked statically
+  against it (as CI's Windows cross build is) contains it.
+
+LZ4 (BSD 2-Clause License)
+  Copyright (C) 2011-2023, Yann Collet.
+  libshieldnet vendor/lz4.c, lz4.h (licence text at the head of lz4.c)
+
+KCP (MIT License)
+  Copyright (c) 2017 Lin Wei (skywind3000 at gmail.com)
+  libshieldnet vendor/ikcp.c, ikcp.h. The vendored files carry no licence
+  header; the licence is that of upstream https://github.com/skywind3000/kcp
+  (LICENSE, MIT, checked online 2026-11-08). Modified by BlackShield LDA;
+  the changes are listed in ikcp.h's header.
+
+libshieldnet (Apache License 2.0)
+  Copyright (c) 2025-2026 BlackShield LDA
+  https://github.com/shieldled/libshieldnet

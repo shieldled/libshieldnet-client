@@ -1,0 +1,82 @@
+# Copyright (c) 2025-2026 BlackShield LDA
+# SPDX-License-Identifier: Apache-2.0
+# The documentation site, published to GitHub Pages by .github/workflows/docs.yml.
+# docs/abi.md is a page of its own; index.md, changelog.md and examples/README.md
+# include README.md, CHANGELOG.md and examples/ (README and sources), and
+# docs/hooks/api_reference.py generates api.md from the public header at build
+# time, so each text has one source. Local preview:
+#   pip install -r docs/requirements.txt && mkdocs serve
+site_name: libshieldnet-client
+site_description: A C library for desktop applications to discover, control and stream pixels to ShieldLED devices over ShieldNet v1
+repo_url: https://github.com/shieldled/libshieldnet-client
+repo_name: shieldled/libshieldnet-client
+edit_uri: ""
+site_url: https://shieldled.github.io/libshieldnet-client/
+exclude_docs: |
+  requirements.txt
+  hooks/
+
+# Generates the API reference (api.md) from the public header at build time.
+hooks:
+  - docs/hooks/api_reference.py
+
+theme:
+  name: material
+  features:
+    - content.code.copy
+    - navigation.sections
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/brightness-4
+        name: Dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/brightness-7
+        name: Light mode
+
+plugins:
+  - search
+  - include-markdown:
+      rewrite_relative_urls: false
+  # llms.txt and llms-full.txt (https://llmstxt.org) at the site root, for LLMs.
+  - llmstxt:
+      markdown_description: >-
+        libshieldnet-client is a C11 library for desktop applications to discover, control and stream pixel frames to ShieldLED LED devices over ShieldNet v1. The API reference is generated from the public header, include/shieldnet_client.h.
+      full_output: llms-full.txt
+      sections:
+        Start here:
+          - index.md: What the library is, quick start, a complete example program, threading, pixel frames and key handling
+          - agents.md: Rules and entry points for LLMs and coding agents
+          - examples/README.md: Three complete programs (discover, query, fill), what they print, and their sources
+          - api.md: Every type, constant and call in include/shieldnet_client.h, with its documentation
+        Optional:
+          - abi.md: ABI rules, struct sizes and the soname
+          - changelog.md: Release notes
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.highlight
+  - pymdownx.superfences
+
+validation:
+  omitted_files: warn
+  absolute_links: warn
+  unrecognized_links: warn
+  anchors: warn
+
+nav:
+  - Overview: index.md
+  - Examples: examples/README.md
+  - For AI assistants: agents.md
+  - API reference: api.md
+  - ABI: abi.md
+  - Changelog: changelog.md
+  - libshieldnet: https://github.com/shieldled/libshieldnet
+  - Specification: https://github.com/shieldled/shieldnet-protocol

@@ -1,0 +1,13 @@
+# Copyright (c) 2025-2026 BlackShield LDA
+# SPDX-License-Identifier: Apache-2.0
+prefix=${pcfiledir}/@SNC_PC_PREFIX_REL@
+libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
+includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+
+Name: shieldnet-client
+Description: Client library for ShieldLED devices over shieldnet v1
+Version: @PROJECT_VERSION@
+Requires.private: libsodium
+Libs: -L${libdir} -lshieldnet-client
+Libs.private: @SNC_PC_LIBS_PRIVATE@
+Cflags: -I${includedir}@SNC_PC_CFLAGS@

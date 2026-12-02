@@ -1,0 +1,4 @@
+mjansson/mdns https://github.com/mjansson/mdns
+commit a569c4759bd47e0f2a7bfc4d4c19620445782806 (2025-10-26)
+files: mdns.h (unmodified), LICENSE (Unlicense, public domain)
+Upstream publishes no releases; the commit is the pin.
