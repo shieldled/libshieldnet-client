@@ -57,8 +57,10 @@ struct snc_disc {
     void        *ud;
     int          send_queries;
     uint16_t     src_port;  /* responses from any other source port are dropped */
-    char         services[DISC_SERVICES_MAX][DISC_SERVICE_LEN]; /* browsed for: "_x._udp" */
+    char         services[DISC_SERVICES_MAX + DISC_ENUM_MAX][DISC_SERVICE_LEN]; /* browsed for: "_x._udp" */
     size_t       nservices;
+    int          enumerate; /* disc_enumerate */
+    size_t       nenum;     /* services learnt from the enumeration, at the end of services[] */
     int          pass;      /* 0: every record but A; 1: A records (see handle_packet) */
     struct {
         plat_sock s;
@@ -172,6 +174,30 @@ static int is_our_service(const snc_disc *d, const char *name)
     return 0;
 }
 
+/* RFC 6763 9: the name whose PTR records are the service types on the link. */
+static const char k_enum_svc[] = "_services._dns-sd._udp";
+
+static int is_enum_name(const char *name)
+{
+    size_t l;
+    return strip_local(name, &l) && l == sizeof k_enum_svc - 1 && ieq_n(name, k_enum_svc, l);
+}
+
+/* A ShieldLED type (sled 8): the l octets at n are "_sled_<family>._udp", the family 1 to 10
+ * letters and digits, in any case. Written to out (DISC_SERVICE_LEN) in lowercase. */
+static int family_type(const char *n, size_t l, char *out)
+{
+    if (l < 6 + 1 + 5 || l > 6 + 10 + 5 || !ieq_n(n, "_sled_", 6) || !ieq_n(n + l - 5, "._udp", 5))
+        return 0;
+    for (size_t i = 6; i < l - 5; i++) {
+        int c = lc((unsigned char)n[i]);
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) return 0;
+    }
+    for (size_t i = 0; i < l; i++) out[i] = (char)lc((unsigned char)n[i]);
+    out[l] = 0;
+    return 1;
+}
+
 /* ---- sockets ---------------------------------------------------------- */
 
 snc_disc *disc_new(disc_emit_fn emit, void *ud, int send_queries, uint16_t src_port,
@@ -199,6 +225,8 @@ snc_disc *disc_new(disc_emit_fn emit, void *ud, int send_queries, uint16_t src_p
     d->send_queries = send_queries;
     return d;
 }
+
+void disc_enumerate(snc_disc *d) { d->enumerate = 1; }
 
 void disc_free(snc_disc *d)
 {
@@ -365,17 +393,25 @@ static void followup(snc_disc *d, const entry *e, unsigned *left)
     }
 }
 
+#define QNAMES_MAX (1 + DISC_SERVICES_MAX + DISC_ENUM_MAX)
+
 static void round_queries(snc_disc *d)
 {
-    char names[DISC_SERVICES_MAX][DISC_SERVICE_LEN + 6];
-    const char *p[DISC_SERVICES_MAX];
-    size_t ln[DISC_SERVICES_MAX];
-    for (size_t i = 0; i < d->nservices; i++) {
-        ln[i] = (size_t)snprintf(names[i], sizeof names[i], "%s.local", d->services[i]);
-        p[i] = names[i];
+    static const char enum_q[] = "_services._dns-sd._udp.local";
+    char names[QNAMES_MAX][DISC_SERVICE_LEN + 6];
+    const char *p[QNAMES_MAX];
+    size_t ln[QNAMES_MAX], n = 0;
+    if (d->enumerate) {
+        p[n] = enum_q;
+        ln[n++] = sizeof enum_q - 1;
+    }
+    for (size_t i = 0; i < d->nservices; i++, n++) {
+        ln[n] = (size_t)snprintf(names[n], sizeof names[n], "%s.local", d->services[i]);
+        p[n] = names[n];
     }
     for (size_t s = 0; s < d->nso; s++)
-        if (d->so[s].s != PLAT_BAD_SOCK) send_names(d, s, MDNS_RECORDTYPE_PTR, p, ln, d->nservices);
+        for (size_t k = 0; k < n && d->so[s].s != PLAT_BAD_SOCK; k += 8) /* 8 questions a datagram */
+            send_names(d, s, MDNS_RECORDTYPE_PTR, p + k, ln + k, n - k);
     /* Re-ask from where the last round stopped, from the round's own budget: names that
      * turn up meanwhile have theirs (q_new), so neither can starve the other. */
 #ifdef SNC_TESTING
@@ -444,8 +480,32 @@ static entry *entry_find(snc_disc *d, int sock, const char *fqn)
     return NULL;
 }
 
+/* An enumeration answer: target is a service type on the link, "<type>.local". A ShieldLED
+ * type not yet browsed is added while there is room, and asked for at once on this socket. */
+static void on_enum(snc_disc *d, int sock, const char *target)
+{
+    char t[DISC_SERVICE_LEN];
+    size_t l;
+    if (!strip_local(target, &l) || !family_type(target, l, t)) return;
+    for (size_t i = 0; i < d->nservices; i++)
+        if (ieq(d->services[i], t)) return;
+    if (d->nenum >= DISC_ENUM_MAX) return;
+    memcpy(d->services[d->nservices++], t, l + 1);
+    d->nenum++;
+    if (d->send_queries && budget_take(&d->q_new)) {
+        char q[DISC_SERVICE_LEN + 6];
+        const char *qp = q;
+        size_t ql = (size_t)snprintf(q, sizeof q, "%s.local", t);
+        send_names(d, (size_t)sock, MDNS_RECORDTYPE_PTR, &qp, &ql, 1);
+    }
+}
+
 static void on_ptr(snc_disc *d, int sock, const char *rname, const char *target)
 {
+    if (d->enumerate && is_enum_name(rname)) {
+        on_enum(d, sock, target);
+        return;
+    }
     /* The PTR name is the service type; the target is "<instance>.<service type>". */
     if (!is_our_service(d, rname)) return;
     size_t rl = strlen(rname), tl = strlen(target), sl;

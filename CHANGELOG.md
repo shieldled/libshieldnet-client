@@ -5,6 +5,18 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html); the ABI
 rules are in `docs/abi.md`.
 
+## [Unreleased]
+
+- **`snc_discover` finds devices of every ShieldLED family** (sled 8): each round also
+  asks for the link's service types (DNS-SD service type enumeration, RFC 6763 section 9,
+  a PTR query for `_services._dns-sd._udp.local`) and browses each `_sled_<family>._udp`
+  named in the answers (the family 1 to 10 letters and digits, in any case), from the
+  answer on, such as the ESP32-S3 board's `_sled_s3._udp`, which it did not find before.
+  Up to 16 enumerated types are browsed per call, the first distinct ones seen; any other
+  type an answer names is ignored. `_sled_s1._udp`, `_sled_l1._udp` and `_sled_x1._udp`
+  are still browsed whether or not they are enumerated. `snc_discover_services` does not
+  enumerate. Same ABI.
+
 ## [1.0.1] - 2026-12-02
 
 - **Upgrading from 1.0.0.** Programs built on 1.0.0 run on 1.0.1 without a rebuild

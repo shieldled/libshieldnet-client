@@ -1547,17 +1547,26 @@ static int service_ok(const char *s)
            (t[3] | 0x20) == 'd' && (t[4] | 0x20) == 'p';
 }
 
+/* Browsed whether or not the enumeration names them (sled 8), with the enumerated ones. */
 static const char *const k_default_services[] = { "_sled_s1._udp", "_sled_l1._udp", "_sled_x1._udp" };
+
+static int discover(snc_ctx *c, const char *const *services, size_t count, uint32_t timeout_ms,
+                    snc_found_fn cb, void *ud, int enumerate);
 
 int snc_discover(snc_ctx *c, uint32_t timeout_ms, snc_found_fn cb, void *ud)
 {
-    return snc_discover_services(c, k_default_services,
-                                 sizeof k_default_services / sizeof *k_default_services, timeout_ms,
-                                 cb, ud);
+    return discover(c, k_default_services, sizeof k_default_services / sizeof *k_default_services,
+                    timeout_ms, cb, ud, 1);
 }
 
 int snc_discover_services(snc_ctx *c, const char *const *services, size_t count, uint32_t timeout_ms,
                           snc_found_fn cb, void *ud)
+{
+    return discover(c, services, count, timeout_ms, cb, ud, 0);
+}
+
+static int discover(snc_ctx *c, const char *const *services, size_t count, uint32_t timeout_ms,
+                    snc_found_fn cb, void *ud, int enumerate)
 {
     if (!c) return SNC_EARG;
     if (must_not_block(c)) return SNC_EDEADLK;
@@ -1594,6 +1603,7 @@ int snc_discover_services(snc_ctx *c, const char *const *services, size_t count,
     }
 #endif
     d = disc_new(disc_emit, c, queries, sport, services, count);
+    if (d && enumerate) disc_enumerate(d);
     if (!d) {
         rc = SNC_ENOMEM;
     } else if (test_socks) {

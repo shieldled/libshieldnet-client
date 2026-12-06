@@ -426,6 +426,186 @@ static int disc_services_args(void)
     return 0;
 }
 
+/* ---- service type enumeration (sled 8) --------------------------------------- */
+
+static const char ENUM[] = "_services._dns-sd._udp.local";
+
+/* A device of type svc ("_x._udp.local"), its own datagram. */
+static int send_typed(const lsock *l, const char *svc, const char *inst)
+{
+    const uint8_t ip[4] = { 10, 0, 0, 9 };
+    const char *txt[] = { "caps=pixel", NULL };
+    char host[96];
+    snprintf(host, sizeof host, "%s.local", inst);
+    pkt p;
+    pkt_init(&p);
+    add_device(&p, svc, inst, 9100, host, ip, txt);
+    return send_pkt(l, &p);
+}
+
+/* Enumeration answers, one datagram: the PTR records of _services._dns-sd._udp.local. */
+static int send_enum(const lsock *l, const char *const *types, size_t n)
+{
+    pkt p;
+    pkt_init(&p);
+    for (size_t i = 0; i < n; i++) add_ptr(&p, ENUM, types[i]);
+    return send_pkt(l, &p);
+}
+
+/* snc_discover browses the ShieldLED types the link enumerates, in any case, from the answer on;
+ * snc_discover_services does not enumerate. */
+static int disc_enum_family(void)
+{
+    for (int dflt = 1; dflt >= 0; dflt--) {
+        snc_ctx *c = snc_ctx_new(NULL);
+        lsock l;
+        CHECK(c && lsock_open(&l) == 0);
+        CHECK(send_typed(&l, "_sled_s3._udp.local", "early") == 0); /* before the answer */
+        const char *types[] = { "_sled_s3._udp.local", "_SLED_Q7._UDP.local." };
+        CHECK(send_enum(&l, types, 2) == 0);
+        CHECK(send_typed(&l, "_sled_s3._udp.local", "3f9a1c2e-7b40-8d15-a6e2-24ec4a1b2c3d") == 0);
+        CHECK(send_typed(&l, "_sled_q7._udp.local", "q7-dev") == 0);
+        rec r = { .n = 0 };
+        const char *names[] = { "testif" };
+        if (dflt) {
+            CHECK(browse(c, &l, names, 1, &r) == 0);
+            CHECK(r.n == 2);
+            int a = find(&r, "3f9a1c2e-7b40-8d15-a6e2-24ec4a1b2c3d", "testif");
+            CHECK(a >= 0 && strcmp(r.f[a].service, "_sled_s3._udp") == 0 && r.f[a].port == 9100);
+            CHECK(find(&r, "q7-dev", NULL) >= 0);
+            CHECK(find(&r, "early", NULL) < 0);
+        } else {
+            plat_sock s[1] = { l.rx };
+            if (g_snd.s == PLAT_BAD_SOCK) CHECK(sender_open(&g_snd) == 0);
+            snc_test_discover_socks(c, s, names, 1, 0, g_snd.port);
+            const char *const mine[] = { "_sled_s1._udp" };
+            CHECK(snc_discover_services(c, mine, 1, BROWSE_MS, on_found, &r) == SNC_OK);
+            CHECK(r.n == 0);
+        }
+        snc_ctx_free(c);
+        plat_sock_close(l.rx);
+    }
+    return 0;
+}
+
+/* An enumerated type that is not "_sled_<family>._udp" is not browsed. */
+static int disc_enum_other_types(void)
+{
+    static const char *const other[] = {
+        "_http._tcp.local", "_printer._udp.local", "_sled_s3._tcp.local", "_sledx_s3._udp.local",
+        "_xsled_s3._udp.local", "_sled-s3._udp.local", "sled_s3._udp.local",
+    };
+    const size_t n = sizeof other / sizeof *other;
+    snc_ctx *c = snc_ctx_new(NULL);
+    lsock l;
+    CHECK(c && lsock_open(&l) == 0);
+    CHECK(send_enum(&l, other, n) == 0);
+    for (size_t i = 0; i < n; i++) {
+        char inst[16];
+        snprintf(inst, sizeof inst, "other%zu", i);
+        CHECK(send_typed(&l, other[i], inst) == 0);
+    }
+    CHECK(send_typed(&l, S1, "sled-ok") == 0);
+    rec r = { .n = 0 };
+    const char *names[] = { "testif" };
+    CHECK(browse(c, &l, names, 1, &r) == 0);
+    CHECK(r.n == 1 && find(&r, "sled-ok", NULL) == 0);
+    snc_ctx_free(c);
+    plat_sock_close(l.rx);
+    return 0;
+}
+
+/* Malformed and overlong enumerated names take no room, nor do types already browsed; of the
+ * rest, the first DISC_ENUM_MAX are browsed and the others are not. */
+static int disc_enum_bounded(void)
+{
+    char l63[80], l64[80], deep[300];
+    memset(l63, 'a', 63); /* "_sled_aaa...", a 63-octet label */
+    memset(l64, 'a', 64); /* and a 64-octet one, too long */
+    memcpy(l63, "_sled_", 6);
+    memcpy(l64, "_sled_", 6);
+    strcpy(l63 + 63, "._udp.local");
+    strcpy(l64 + 64, "._udp.local");
+    size_t dn = 0; /* more than 255 octets in all */
+    for (int i = 0; i < 30; i++) dn += (size_t)snprintf(deep + dn, sizeof deep - dn, "abcdefgh.");
+    snprintf(deep + dn, sizeof deep - dn, "_sled_d1._udp.local");
+    const char *bad[] = {
+        "_sled_._udp.local",            /* an empty family */
+        "_sled_abcdefghijk._udp.local", /* 11 characters */
+        "_sled_s-3._udp.local",
+        "_sled_s_3._udp.local",
+        "_sled_s3._udp.example",        /* not .local */
+        "_sled_s3._udp",
+        "_sled_s3.x._udp.local",
+        "x._sled_s3._udp.local",        /* an instance, not a type */
+        "_sled_s3._udp.local.local",
+        l63, l64, deep,
+    };
+    const size_t nbad = sizeof bad / sizeof *bad;
+    enum { NGOOD = DISC_ENUM_MAX + 8 };
+    static char good[NGOOD][32];
+    const char *seq[2 * NGOOD + 4];
+    size_t ns = 0;
+    seq[ns++] = "_sled_s1._udp.local"; /* browsed already */
+    seq[ns++] = "_SLED_L1._udp.local";
+    for (int i = 0; i < NGOOD; i++) {
+        snprintf(good[i], sizeof good[i], "_sled_e%02d._udp.local", i);
+        seq[ns++] = good[i];
+        if (i < 2) seq[ns++] = i ? "_SLED_E01._UDP.local" : good[0]; /* again */
+    }
+    snc_ctx *c = snc_ctx_new(NULL);
+    lsock l;
+    CHECK(c && lsock_open(&l) == 0);
+    CHECK(send_enum(&l, bad, nbad) == 0);
+    for (size_t i = 0; i < nbad; i++) CHECK(send_enum(&l, &bad[i], 1) == 0); /* each alone too */
+    CHECK(send_enum(&l, seq, ns) == 0);
+    for (int i = 0; i < NGOOD; i++) {
+        char inst[16];
+        snprintf(inst, sizeof inst, "e%02d", i);
+        CHECK(send_typed(&l, good[i], inst) == 0);
+    }
+    CHECK(send_typed(&l, "_sled_abcdefghijk._udp.local", "eleven") == 0);
+    CHECK(send_typed(&l, "_sled_s_3._udp.local", "underscore") == 0);
+    CHECK(send_typed(&l, L1, "l1-dev") == 0);
+    static rec r;
+    memset(&r, 0, sizeof r);
+    const char *names[] = { "testif" };
+    CHECK(browse(c, &l, names, 1, &r) == 0);
+    for (int i = 0; i < NGOOD; i++) {
+        char inst[16];
+        snprintf(inst, sizeof inst, "e%02d", i);
+        if ((find(&r, inst, NULL) >= 0) != (i < DISC_ENUM_MAX)) {
+            fprintf(stderr, "%s %sfound\n", inst, i < DISC_ENUM_MAX ? "not " : "");
+            return 1;
+        }
+    }
+    CHECK(find(&r, "l1-dev", NULL) >= 0);
+    CHECK(r.n == DISC_ENUM_MAX + 1);
+    snc_ctx_free(c);
+    plat_sock_close(l.rx);
+    return 0;
+}
+
+/* With nothing answering the enumeration, snc_discover still finds the s1, l1 and x1 devices,
+ * asking for them itself. */
+static int disc_enum_silent(void)
+{
+    snc_ctx *c = snc_ctx_new(NULL);
+    lsock l;
+    CHECK(c && lsock_open(&l) == 0);
+    CHECK(send_typed(&l, S1, "s1-dev") == 0);
+    CHECK(send_typed(&l, L1, "l1-dev") == 0);
+    CHECK(send_typed(&l, "_sled_x1._udp.local", "x1-dev") == 0);
+    rec r = { .n = 0 };
+    const char *names[] = { "testif" };
+    CHECK(browse_q(c, &l, names, 1, &r, 1) == 0);
+    CHECK(r.n == 3);
+    CHECK(find(&r, "s1-dev", NULL) >= 0 && find(&r, "l1-dev", NULL) >= 0 && find(&r, "x1-dev", NULL) >= 0);
+    snc_ctx_free(c);
+    plat_sock_close(l.rx);
+    return 0;
+}
+
 static int disc_per_interface(void)
 {
     snc_ctx *c = snc_ctx_new(NULL);
@@ -1789,6 +1969,13 @@ static int has_bytes(const uint8_t *b, long n, const char *s, size_t sl)
  * for the A record of realhost.local are counted, and sent as they are. */
 static atomic_int a_queries;
 static atomic_int g_sent_on; /* the socket the last one went to */
+#define SENDS_MAX 256
+static struct {
+    int s;
+    uint8_t b[512];
+    size_t n;
+} g_sends[SENDS_MAX]; /* the first SENDS_MAX datagrams, each cut to 512 octets */
+static atomic_int g_nsends;
 
 ssize_t __real_sendto(int s, const void *b, size_t n, int flags, const struct sockaddr *to,
                       socklen_t tl);
@@ -1800,6 +1987,13 @@ ssize_t __wrap_sendto(int s, const void *b, size_t n, int flags, const struct so
     static const char want[] = "\x08realhost\x05local\x00\x00\x01"; /* the name, then type A */
     if (has_bytes(b, (long)n, want, sizeof want - 1)) atomic_fetch_add(&a_queries, 1);
     atomic_store(&g_sent_on, s);
+    int k = atomic_load(&g_nsends);
+    if (k < SENDS_MAX) {
+        g_sends[k].s = s;
+        g_sends[k].n = n < sizeof g_sends[k].b ? n : sizeof g_sends[k].b;
+        memcpy(g_sends[k].b, b, g_sends[k].n);
+        atomic_store(&g_nsends, k + 1);
+    }
     return __real_sendto(s, b, n, flags, to, tl);
 }
 
@@ -2825,6 +3019,74 @@ static int disc_iface_up_in_loop(void)
     return 0;
 }
 
+#ifdef __linux__
+/* How many datagrams from the from-th on went to socket s and asked for the PTR records of
+ * the dotted name n (".local" added). */
+static int asked(int from, plat_sock s, const char *n)
+{
+    uint8_t w[80];
+    size_t wl = 0;
+    char dn[64];
+    snprintf(dn, sizeof dn, "%s.local", n);
+    for (const char *p = dn; *p;) {
+        size_t l = strcspn(p, ".");
+        w[wl++] = (uint8_t)l;
+        memcpy(w + wl, p, l);
+        wl += l;
+        p += l + (p[l] == '.');
+    }
+    memcpy(w + wl, "\0\0\x0c", 3);
+    wl += 3;
+    int k = 0;
+    for (int i = from; i < atomic_load(&g_nsends); i++)
+        k += g_sends[i].s == (int)s && has_bytes(g_sends[i].b, (long)g_sends[i].n, (const char *)w, wl);
+    return k;
+}
+
+/* Every round asks every socket, one opened during the browse included, for the service types;
+ * a type the enumeration names is asked for at once on the socket the answer came on, and
+ * every one of DISC_ENUM_MAX is asked for each round. */
+static int disc_enum_queries(void)
+{
+    static const addr_list before = { { IF_("eth0", 2, 1) }, 1 },
+                           after = { { IF_("eth0", 2, 1), IF_("eth1", 3, 2) }, 2 };
+    CHECK(fb_open(&before, 1) == 1);
+    disc_enumerate(g_fb.d);
+    atomic_store(&g_nsends, 0);
+    fb_round(&before);
+    CHECK(asked(0, g_open[0].s, "_services._dns-sd._udp") == 1 && asked(0, g_open[0].s, "_sled_s1._udp") == 1);
+    int mark = atomic_load(&g_nsends);
+    lsock l0 = { g_open[0].s, g_open[0].port };
+    const char *s3[] = { "_sled_s3._udp.local" };
+    CHECK(send_enum(&l0, s3, 1) == 0);
+    fb_read(); /* no round */
+    CHECK(asked(mark, g_open[0].s, "_sled_s3._udp") == 1);
+    static char more[DISC_ENUM_MAX][32];
+    const char *mp[DISC_ENUM_MAX];
+    for (int i = 0; i < DISC_ENUM_MAX; i++) { /* one more than there is room for */
+        snprintf(more[i], sizeof more[i], "_sled_e%02d._udp.local", i);
+        mp[i] = more[i];
+    }
+    CHECK(send_enum(&l0, mp, DISC_ENUM_MAX) == 0);
+    fb_read();
+    mark = atomic_load(&g_nsends);
+    fb_round(&after);
+    CHECK(disc_nsocks(g_fb.d) == 2 && opened_for(1, 2));
+    for (int s = 0; s < 2; s++) {
+        CHECK(asked(mark, g_open[s].s, "_services._dns-sd._udp") == 1);
+        CHECK(asked(mark, g_open[s].s, "_sled_s3._udp") == 1);
+        CHECK(asked(mark, g_open[s].s, "_sled_e14._udp") == 1);
+        CHECK(asked(mark, g_open[s].s, "_sled_e15._udp") == 0);
+    }
+    lsock l1 = { g_open[1].s, g_open[1].port };
+    CHECK(send_typed(&l1, "_sled_s3._udp.local", "s3-new") == 0);
+    fb_read();
+    CHECK(g_fb.r.n == 1 && find(&g_fb.r, "s3-new", "eth1") == 0);
+    CHECK(fb_end());
+    return 0;
+}
+#endif
+
 static void sixteen_emit(void *ud, const snc_found *f)
 {
     (void)ud;
@@ -2854,6 +3116,10 @@ int main(int argc, char **argv)
         { "disc_service_filter", disc_service_filter },
         { "disc_custom_services", disc_custom_services },
         { "disc_services_args", disc_services_args },
+        { "disc_enum_family", disc_enum_family },
+        { "disc_enum_other_types", disc_enum_other_types },
+        { "disc_enum_bounded", disc_enum_bounded },
+        { "disc_enum_silent", disc_enum_silent },
         { "disc_per_interface", disc_per_interface },
         { "disc_record_order", disc_record_order },
         { "disc_deadlk_in_callback", disc_deadlk_in_callback },
@@ -2900,6 +3166,7 @@ int main(int argc, char **argv)
         { "disc_iface_up_in_loop", disc_iface_up_in_loop },
 #ifdef __linux__
         { "disc_asks_for_missing_address", disc_asks_for_missing_address },
+        { "disc_enum_queries", disc_enum_queries },
 #endif
     };
     if (argc == 2)

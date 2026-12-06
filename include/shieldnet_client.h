@@ -309,10 +309,16 @@ SNC_API snc_ctx *snc_ctx_new(const snc_ctx_opts *opts);
 SNC_API void snc_ctx_free(snc_ctx *ctx);
 
 /* ---- discovery ----------------------------------------------------------- */
-/* Browse mDNS for timeout_ms (blocking) for _sled_s1._udp, _sled_l1._udp and
- * _sled_x1._udp: the two types the specification has devices announce (sled 8), and
- * the one it reserves, which ShieldLED's x1 boards announce. snc_discover_services
- * browses the application's own list instead. On every up IPv4 interface except
+/* Browse mDNS for timeout_ms (blocking) for ShieldLED devices of every family (sled 8):
+ * each round also asks for the link's service types (DNS-SD service type enumeration,
+ * RFC 6763 section 9) and browses each "_sled_<family>._udp" named in the answers (family 1 to
+ * 10 letters and digits, in any case; such as _sled_s3._udp) from the answer on, up to 16 of
+ * them per call: the first distinct ones seen, so a host announcing 16 forged types keeps
+ * further ones from being browsed. Any other type an answer names is ignored. It browses
+ * _sled_s1._udp, _sled_l1._udp and _sled_x1._udp whether or not they are enumerated, for
+ * devices that do not answer the enumeration: the two the specification names, and the
+ * one ShieldLED's x1 boards announce. snc_discover_services browses the application's own
+ * list instead, without enumerating. On every up IPv4 interface except
  * loopback, point-to-point and non-multicast ones (with no other, SNC_EIO), calling cb
  * on the I/O thread for each device seen. IPv4 (A records) only, one address per interface: the first seen. The
  * instance name is reported verbatim. A device seen on two interfaces is reported once
@@ -359,7 +365,8 @@ SNC_API int snc_discover(snc_ctx *ctx, uint32_t timeout_ms, snc_found_fn cb, voi
  * application names, such as a custom device's own: each "_<name>._udp" without
  * ".local", the name 1 to 15 letters, digits, '-' or '_'. Matched without regard to
  * letter case; snc_found.service is the one a device answered for. Everything else is
- * as snc_discover, which is this call with the three types above. SNC_EARG for a NULL
+ * as snc_discover, which is this call with the three types above plus the enumerated
+ * ones; this call does not enumerate. SNC_EARG for a NULL
  * or empty list, more than SNC_DISCOVER_SERVICES_MAX types, or one that is not of that
  * form; nothing is sent then. */
 SNC_API int snc_discover_services(snc_ctx *ctx, const char *const *services, size_t count,

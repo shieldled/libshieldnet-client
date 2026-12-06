@@ -1,7 +1,7 @@
 /* Copyright (c) 2025-2026 BlackShield LDA
  * SPDX-License-Identifier: Apache-2.0 */
 /*
- * mDNS browse for the three ShieldLED service types. One socket per up IPv4 interface, opened
+ * mDNS browse for ShieldLED service types. One socket per up IPv4 interface, opened
  * and closed as interfaces come, go and change address (looked at once a round);
  * a record is parsed, folded into a small entry table and reported through the emit
  * callback once an instance has its SRV, TXT and an A record. Nothing here blocks or
@@ -34,6 +34,11 @@ typedef void (*disc_emit_fn)(void *ud, const snc_found *f);
 #define DISC_SERVICES_MAX 8
 #define DISC_SERVICE_LEN  32
 
+/* Service types learnt from DNS-SD service type enumeration (RFC 6763 9) that one browse adds
+ * to its own: at most DISC_ENUM_MAX, the first ones seen that are distinct from those it already
+ * browses; the rest are dropped. Each costs a PTR question on every socket every round. */
+#define DISC_ENUM_MAX 16
+
 /* send_queries == 0 only reads (tests that feed the sockets by hand). Datagrams whose
  * source port is not src_port are dropped (5353 on a real network), and so are those whose
  * source address is not on their socket's link (plat_onlink), by the address list that every
@@ -42,6 +47,13 @@ typedef void (*disc_emit_fn)(void *ud, const snc_found *f);
  * DISC_SERVICE_LEN long or more. */
 snc_disc *disc_new(disc_emit_fn emit, void *ud, int send_queries, uint16_t src_port,
                    const char *const *services, size_t nservices);
+/* Also enumerate the service types on the link (sled 8): every round asks for
+ * _services._dns-sd._udp.local, and each answer naming a type "_sled_<family>._udp" (family 1 to
+ * 10 letters and digits, in any case; anything else is dropped) is browsed for from then on, up
+ * to DISC_ENUM_MAX of them. A type is matched from the record after its answer on; its
+ * own PTR question goes out at once on the socket the answer came on, from the round's budget
+ * for names just seen, and on every socket from the next round. Call before the first disc_pump. */
+void disc_enumerate(snc_disc *d);
 /* Closes the sockets it owns. */
 void disc_free(snc_disc *d);
 /* Add a non-blocking UDP socket seen as ifname. own != 0 hands it to the browse. */

@@ -86,11 +86,13 @@ $ snc-discover
 led-device	172.17.0.8:32000	_sled_l1._udp	if=eth0	label=led_device example	caps=pixel
 ```
 
-By default it browses `snc_discover`'s service types: `_sled_s1._udp` and
-`_sled_l1._udp`, the two the specification has devices announce (sled 8), and
-`_sled_x1._udp`, which it reserves and ShieldLED's x1 boards announce. Name
-others after the timeout to browse those instead, with `snc_discover_services`:
-a device of your own can announce a type of its own.
+By default it browses `snc_discover`'s service types: every `_sled_<family>._udp`
+the link's service type enumeration names (sled 8), such as the ESP32-S3 board's
+`_sled_s3._udp`, up to 16, and whether or not they are named, `_sled_s1._udp` and
+`_sled_l1._udp`, the two the specification names, and `_sled_x1._udp`, which
+ShieldLED's x1 boards announce. Name others after the timeout to browse those
+instead, with `snc_discover_services`, which does not enumerate: a device of your
+own can announce a type of its own.
 
 ```
 $ snc-discover 3000 _acme-led._udp      # the same announcement, made as _acme-led._udp

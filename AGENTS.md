@@ -41,8 +41,10 @@ Rules a program gets wrong most often:
    32-byte PSK (`snc_connect_opts`). When the mDNS instance name is a UUID, the
    `device_id` is its last 6 bytes followed by two zero bytes
    (`snc_device_id_from_instance`). Discovery (`snc_discover`) browses
-   `_sled_s1._udp`, `_sled_l1._udp` and `_sled_x1._udp`; `snc_discover_services`
-   browses the application's own list (`_<name>._udp`, up to 8).
+   `_sled_s1._udp`, `_sled_l1._udp` and `_sled_x1._udp`, and every other
+   `_sled_<family>._udp` that DNS-SD service type enumeration names (up to 16, e.g.
+   `_sled_s3._udp`); `snc_discover_services` browses the application's own list
+   (`_<name>._udp`, up to 8) and does not enumerate.
 4. **The PSK is the caller's to load and wipe.** The library never reads keys
    from files, argv or the environment. Wipe your copy as soon as `snc_connect`
    returns, never log it, and never put a key value in code or docs.

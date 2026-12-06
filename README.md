@@ -75,11 +75,15 @@ build/snc/snc-fill ff0000 5 192.168.1.50:32000:0a1b2c3d4e5f0000   # red for 5 s
 When a device's mDNS instance name is a UUID, as ShieldLED devices' are, its
 `device_id` is the UUID's last 12 hex digits followed by `0000`:
 `534c4544-5831-8000-8000-0a1b2c3d4e5f` gives `0a1b2c3d4e5f0000`
-(`snc_device_id_from_instance`). Discovery browses `_sled_s1._udp` and
-`_sled_l1._udp`, the types the specification has devices announce, and
-`_sled_x1._udp`, which it reserves and ShieldLED's x1 boards announce. A device of
-your own that announces another type is found with `snc_discover_services`, which
-browses the types you name (`snc-discover 3000 _acme-led._udp`).
+(`snc_device_id_from_instance`). Discovery finds the devices of every ShieldLED
+family: it asks the link which service types are announced (DNS-SD service type
+enumeration) and browses each `_sled_<family>._udp` named, such as the ESP32-S3
+board's `_sled_s3._udp`, up to 16 per call. It also browses `_sled_s1._udp` and
+`_sled_l1._udp`, the types the specification names, and `_sled_x1._udp`, which
+ShieldLED's x1 boards announce, for devices that do not answer the enumeration. A
+device of your own that announces another type is found with
+`snc_discover_services`, which browses the types you name, and only those
+(`snc-discover 3000 _acme-led._udp`).
 
 ## Using the library
 
@@ -161,7 +165,7 @@ The three examples are built next to the library (`build/snc/snc-discover`, `snc
 the output it prints against libshieldnet's example LED device:
 
 - `snc-discover [timeout_ms [service...]]` lists devices found by mDNS, by default
-  for `snc_discover`'s three service types, or for the ones named.
+  for `snc_discover`'s service types (the ShieldLED families), or for the ones named.
 - `snc-info <ipv4> <port> <device-id-hex-16>` connects and prints DEVICE_INFO and STATUS.
 - `snc-fill <rrggbb> <seconds> <ipv4:port:device-id-hex-16>...` fills up to 16 devices
   with one colour at 30 fps, with the same frame times for each device in a frame.
@@ -187,8 +191,10 @@ Everything is prefixed `snc_`. Errors are negative ints, fixed and never renumbe
 
 - Context: `snc_ctx_new`, `snc_ctx_free`, `snc_version`, `snc_strerror`.
 - Discovery: `snc_discover` browses `_sled_s1._udp`, `_sled_l1._udp` and
-  `_sled_x1._udp`, and `snc_discover_services` up to `SNC_DISCOVER_SERVICES_MAX` (8)
-  service types the application names, for `timeout_ms`; both call back once per
+  `_sled_x1._udp`, and every other `_sled_<family>._udp` the link's service type
+  enumeration names (up to 16), and `snc_discover_services` up to
+  `SNC_DISCOVER_SERVICES_MAX` (8) service types the application names, without
+  enumerating, for `timeout_ms`; both call back once per
   device and interface. Interfaces that come up or change address meanwhile are
   browsed too.
   Expiry of the timeout is the normal end and returns `SNC_OK`. At most one browse

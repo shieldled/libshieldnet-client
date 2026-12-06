@@ -395,7 +395,8 @@ if(SNC_TESTING)
     # The sockets it opens and closes for them.
     target_link_options(test_disc PRIVATE -Wl,--wrap=plat_mdns_open -Wl,--wrap=plat_sock_close)
     set(_snc_disc_cases disc_parse_txt disc_instance_verbatim disc_service_filter disc_custom_services
-              disc_services_args disc_per_interface
+              disc_services_args disc_enum_family disc_enum_other_types disc_enum_bounded
+              disc_enum_silent disc_per_interface
               disc_record_order disc_deadlk_in_callback disc_busy
               disc_compressed_single_packet disc_junk_a_records disc_many_devices
               disc_table_eviction disc_wrong_source_port disc_oversize_datagram
@@ -415,7 +416,7 @@ if(SNC_TESTING)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # The wrapped sendto sees the queries the browse sends.
         target_link_options(test_disc PRIVATE -Wl,--wrap=sendto)
-        list(APPEND _snc_disc_cases disc_asks_for_missing_address)
+        list(APPEND _snc_disc_cases disc_asks_for_missing_address disc_enum_queries)
     endif()
     foreach(c ${_snc_disc_cases})
         add_test(NAME ${c} COMMAND test_disc ${c})
