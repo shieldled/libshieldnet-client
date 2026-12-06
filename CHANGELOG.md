@@ -5,7 +5,7 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html); the ABI
 rules are in `docs/abi.md`.
 
-## [Unreleased]
+## [1.0.2] - 2026-12-06
 
 - **`snc_discover` finds devices of every ShieldLED family** (sled 8): each round also
   asks for the link's service types (DNS-SD service type enumeration, RFC 6763 section 9,
@@ -159,4 +159,5 @@ rules are in `docs/abi.md`.
   and tens while other programs change interfaces (not measured on Windows). Nothing to change
   in an application.
 
+[1.0.2]: https://github.com/shieldled/libshieldnet-client/releases/tag/v1.0.2
 [1.0.1]: https://github.com/shieldled/libshieldnet-client/releases/tag/v1.0.1

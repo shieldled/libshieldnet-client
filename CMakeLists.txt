@@ -1,7 +1,7 @@
 # Copyright (c) 2025-2026 BlackShield LDA
 # SPDX-License-Identifier: Apache-2.0
 cmake_minimum_required(VERSION 3.16)
-project(shieldnet-client VERSION 1.0.1 LANGUAGES C)
+project(shieldnet-client VERSION 1.0.2 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)

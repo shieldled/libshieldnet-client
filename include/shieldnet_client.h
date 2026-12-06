@@ -151,7 +151,7 @@ extern "C" {
 
 #define SNC_VERSION_MAJOR 1
 #define SNC_VERSION_MINOR 0
-#define SNC_VERSION_PATCH 1
+#define SNC_VERSION_PATCH 2
 
 /* ---- errors (negative, fixed; never renumbered) ------------------------- */
 #define SNC_OK              0

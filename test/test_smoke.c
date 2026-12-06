@@ -7,7 +7,7 @@
 
 static int smoke_version_ctx(void)
 {
-    if (strcmp(snc_version(), "1.0.1") != 0) {
+    if (strcmp(snc_version(), "1.0.2") != 0) {
         fprintf(stderr, "version %s\n", snc_version());
         return 1;
     }

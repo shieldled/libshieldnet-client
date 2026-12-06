@@ -6,7 +6,7 @@
 [![Security](https://github.com/shieldled/libshieldnet-client/actions/workflows/security.yml/badge.svg?branch=main)](https://github.com/shieldled/libshieldnet-client/actions/workflows/security.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/shieldled/libshieldnet-client/blob/main/LICENSE)
 [![C11](https://img.shields.io/badge/C-11-blue.svg)](https://en.cppreference.com/w/c/11)
-[![Version 1.0.1](https://img.shields.io/badge/version-1.0.1-informational.svg)](https://github.com/shieldled/libshieldnet-client/blob/main/CHANGELOG.md)
+[![Version 1.0.2](https://img.shields.io/badge/version-1.0.2-informational.svg)](https://github.com/shieldled/libshieldnet-client/blob/main/CHANGELOG.md)
 [![Platform: Linux | Windows](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-lightgrey.svg)](#quick-start)
 
 **Documentation: [shieldled.github.io/libshieldnet-client](https://shieldled.github.io/libshieldnet-client/)**, with the guides, the API
@@ -17,7 +17,7 @@ LED devices: it finds them on the network, connects to them, queries and command
 them, and streams pixel frames to them. It speaks ShieldNet v1, the devices'
 encrypted protocol, through [libshieldnet](https://github.com/shieldled/libshieldnet).
 
-- **Version 1.0.1.** Linux, and 64-bit Windows built with MinGW-w64 (see
+- **Version 1.0.2.** Linux, and 64-bit Windows built with MinGW-w64 (see
   [Windows](#windows)); macOS is not built or tested yet. IPv4 only.
 - **One context, many devices.** A context runs one background I/O thread that serves
   every device connected through it, and every call is thread-safe.
