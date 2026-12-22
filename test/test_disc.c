@@ -2349,6 +2349,9 @@ static struct {
     size_t n;
 } g_sends[SENDS_MAX]; /* the first SENDS_MAX datagrams, each cut to 512 octets */
 static atomic_int g_nsends;
+/* Held while a datagram is recorded: the browse's I/O thread and a responder thread send at
+ * once, and both would fill the same g_sends slot. */
+static atomic_flag g_sends_lock = ATOMIC_FLAG_INIT;
 /* Datagrams carrying the wire name g_cname: from socket g_csock, or when that is -1 from any
  * socket bound to port 5353. */
 static uint8_t    g_cname[64];
@@ -2373,6 +2376,8 @@ ssize_t __wrap_sendto(int s, const void *b, size_t n, int flags, const struct so
             atomic_fetch_add(&g_counted, 1);
     }
     atomic_store(&g_sent_on, s);
+    while (atomic_flag_test_and_set(&g_sends_lock)) {
+    }
     int k = atomic_load(&g_nsends);
     if (k < SENDS_MAX) {
         g_sends[k].s = s;
@@ -2380,6 +2385,7 @@ ssize_t __wrap_sendto(int s, const void *b, size_t n, int flags, const struct so
         memcpy(g_sends[k].b, b, g_sends[k].n);
         atomic_store(&g_nsends, k + 1);
     }
+    atomic_flag_clear(&g_sends_lock);
     return __real_sendto(s, b, n, flags, to, tl);
 }
 
