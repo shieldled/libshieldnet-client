@@ -339,6 +339,20 @@ SNC_API void snc_ctx_free(snc_ctx *ctx);
  * interfaces on one wire, in different subnets or one with no IPv4 address, an answer can
  * arrive on the other interface and be dropped; with the sysctl net.ipv4.conf.all.arp_ignore
  * set to 1, each interface answers ARP for its own addresses only.
+ * Every round's questions go out on an interface from a port of the browse's own, which a
+ * device answers by unicast to that port. On Linux (and, untested, other POSIX systems) each
+ * PTR question also goes out from UDP port 5353, which a device answers by multicast to
+ * 224.0.0.251:5353, in its rounds 1, 3, 7, 15 and so on (intervals that double, RFC 6762
+ * section 5.2), counted from the later of when the interface's 5353 socket opened and, for a
+ * type learnt from the enumeration, when it was learnt; follow-ups do not. Each browse starts
+ * this schedule over, without known answers. That
+ * socket shares the port with other mDNS software on the host that sets SO_REUSEADDR (one
+ * that binds port 5353 without it cannot start while a browse runs) and, bound to
+ * 224.0.0.251, takes none of its unicast; where it cannot open, the interface is browsed from
+ * its own port alone and the socket is tried again every round. Windows has no 5353 socket.
+ * A host firewall that drops unsolicited inbound UDP must admit one of the two answers: UDP
+ * to 224.0.0.251:5353 (ufw's default rules do) or, and on Windows only this, UDP from source
+ * port 5353 on the local network.
  * A pass of the I/O loop stops reading new datagrams after about 2048 records or 8192
  * name comparisons (they are read on the next pass, as far as the socket buffer holds
  * them; once a pass reaches 16384 comparisons, the rest of the datagram being read is

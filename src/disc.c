@@ -61,9 +61,13 @@ struct snc_disc {
     size_t       nservices;
     int          enumerate; /* disc_enumerate */
     size_t       nenum;     /* services learnt from the enumeration, at the end of services[] */
+    unsigned     learnt[DISC_SERVICES_MAX + DISC_ENUM_MAX]; /* the round each of services[] counts from */
+    unsigned     nround;    /* rounds asked so far */
     int          pass;      /* 0: every record but A; 1: A records (see handle_packet) */
     struct {
         plat_sock s;
+        plat_sock m;       /* on port 5353 (plat_mdns_member_open), or PLAT_BAD_SOCK */
+        unsigned  mfrom;   /* the round m opened in */
         char      ifname[64];
         unsigned  ifindex; /* 0: told by ifname */
         uint8_t   ip[4];   /* the address s was opened for */
@@ -232,7 +236,10 @@ void disc_free(snc_disc *d)
 {
     if (!d) return;
     for (size_t i = 0; i < d->nso; i++)
-        if (d->so[i].own) plat_sock_close(d->so[i].s);
+        if (d->so[i].own) {
+            plat_sock_close(d->so[i].s);
+            plat_sock_close(d->so[i].m);
+        }
     free(d->addrs);
     free(d->buf);
     free(d->qbuf);
@@ -243,6 +250,7 @@ int disc_add_sock(snc_disc *d, plat_sock s, const char *ifname, int own)
 {
     if (d->nso >= MAX_SOCKS) return -1;
     d->so[d->nso].s = s;
+    d->so[d->nso].m = PLAT_BAD_SOCK;
     d->so[d->nso].own = own;
     snprintf(d->so[d->nso].ifname, sizeof d->so[d->nso].ifname, "%s", ifname);
     d->nso++;
@@ -288,10 +296,16 @@ static void follow_ifaces(snc_disc *d)
         if (a < end) { /* renamed, perhaps */
             snprintf(d->so[j].ifname, sizeof d->so[j].ifname, "%s", a->name);
             if (a->index) d->so[j].ifindex = a->index;
+            if (d->so[j].m == PLAT_BAD_SOCK) { /* again */
+                d->so[j].m = plat_mdns_member_open(d->so[j].ip);
+                d->so[j].mfrom = d->nround;
+            }
             continue;
         }
         plat_sock_close(d->so[j].s);
+        plat_sock_close(d->so[j].m);
         d->so[j].s = PLAT_BAD_SOCK;
+        d->so[j].m = PLAT_BAD_SOCK;
         d->so[j].open = 0;
         /* What is half known was another link's, perhaps. */
         for (size_t i = 0; i < MAX_HOSTS; i++)
@@ -308,6 +322,10 @@ static void follow_ifaces(snc_disc *d)
         if (s == PLAT_BAD_SOCK) continue;
         if (j == d->nso) d->nso++;
         d->so[j].s = s;
+        /* Its questions are answered by multicast, which a host firewall lets in where it
+         * drops the unicast answers to s; without it, s alone. */
+        d->so[j].m = plat_mdns_member_open(ifs[i].ip);
+        d->so[j].mfrom = d->nround;
         d->so[j].own = 1;
         d->so[j].open = 1;
         d->so[j].ifindex = ifs[i].index;
@@ -342,11 +360,30 @@ void disc_get_stats(const snc_disc *d, disc_stats *out) { *out = d->st; }
 #endif
 /* PLAT_BAD_SOCK once disc_pump has found the socket unusable or its interface gone. */
 plat_sock disc_sock(const snc_disc *d, size_t i) { return d->so[i].s; }
+/* The slot's socket on port 5353, PLAT_BAD_SOCK when it has none. */
+plat_sock disc_member_sock(const snc_disc *d, size_t i) { return d->so[i].m; }
 
 /* ---- queries ---------------------------------------------------------- */
 
+#define FROM_OWN 1 /* the slot's own port, answered by unicast */
+#define FROM_M   2 /* port 5353, answered by multicast (round_queries) */
+
+static void send_q(snc_disc *d, size_t isock, const mdns_query_t *q, size_t count, int from)
+{
+    int sent = 0;
+    if ((from & FROM_OWN) && d->so[isock].s != PLAT_BAD_SOCK) {
+        (void)mdns_multiquery_send((int)d->so[isock].s, q, count, d->qbuf, QBUF_MAX, 0);
+        sent = 1;
+    }
+    if ((from & FROM_M) && d->so[isock].m != PLAT_BAD_SOCK) {
+        (void)mdns_multiquery_send((int)d->so[isock].m, q, count, d->qbuf, QBUF_MAX, 0);
+        sent = 1;
+    }
+    if (sent) DISC_COUNT(d->st.queries++);
+}
+
 static void send_names(snc_disc *d, size_t isock, mdns_record_type_t type, const char *const *names,
-                       const size_t *lens, size_t count)
+                       const size_t *lens, size_t count, int from)
 {
     mdns_query_t q[8];
     if (count > 8) count = 8;
@@ -355,10 +392,9 @@ static void send_names(snc_disc *d, size_t isock, mdns_record_type_t type, const
         q[i].name = names[i];
         q[i].length = lens[i];
     }
-    DISC_COUNT(d->st.queries++);
     for (size_t i = 0; i < count; i++)
         if (lens[i] == 0) DISC_COUNT(d->st.empty_names++);
-    (void)mdns_multiquery_send((int)d->so[isock].s, q, count, d->qbuf, QBUF_MAX, 0);
+    send_q(d, isock, q, count, from);
 }
 
 /* One follow-up datagram, if what is left of this budget allows. */
@@ -380,38 +416,62 @@ static void followup(snc_disc *d, const entry *e, unsigned *left)
         const char *nm[2] = { e->fqn, e->fqn };
         size_t ln[2] = { l, l };
         mdns_query_t q[2] = { { MDNS_RECORDTYPE_SRV, nm[0], ln[0] }, { MDNS_RECORDTYPE_TXT, nm[1], ln[1] } };
-        DISC_COUNT(d->st.queries++);
         DISC_COUNT(d->st.followups++);
-        (void)mdns_multiquery_send((int)d->so[e->sock].s, q, 2, d->qbuf, QBUF_MAX, 0);
+        send_q(d, (size_t)e->sock, q, 2, FROM_OWN);
     }
     l = strlen(e->host);
     if (l && e->host[l - 1] == '.') l--;
     if (e->have_srv && name_sendable(e->host, l) && budget_take(left)) {
         const char *nm = e->host;
         DISC_COUNT(d->st.followups++);
-        send_names(d, (size_t)e->sock, MDNS_RECORDTYPE_A, &nm, &l, 1);
+        send_names(d, (size_t)e->sock, MDNS_RECORDTYPE_A, &nm, &l, 1, FROM_OWN);
     }
 }
 
 #define QNAMES_MAX (1 + DISC_SERVICES_MAX + DISC_ENUM_MAX)
 
+/* Round r of a question, counted from 0, goes out from port 5353 too: a querier there asks
+ * again at intervals that at least double (RFC 6762 5.2). */
+static int from_m_in(unsigned r) { return r && ((r + 1) & r) == 0; }
+
+/* Every round's PTR questions go out from the slot's own port. Each also goes out from port
+ * 5353 in its rounds 1, 3, 7, 15 and so on, counted from the later of the round its type was
+ * learnt in (0 for those asked for from the start) and the round the slot's 5353 socket opened
+ * in, as goshieldnet browses each type from when it learns it. Follow-ups go out from the own
+ * port only: a device puts its SRV, TXT and A records in its PTR answer (RFC 6763 12.1). */
 static void round_queries(snc_disc *d)
 {
+    unsigned now = d->nround++;
     static const char enum_q[] = "_services._dns-sd._udp.local";
     char names[QNAMES_MAX][DISC_SERVICE_LEN + 6];
     const char *p[QNAMES_MAX];
     size_t ln[QNAMES_MAX], n = 0;
+    unsigned from[QNAMES_MAX];
     if (d->enumerate) {
         p[n] = enum_q;
+        from[n] = 0;
         ln[n++] = sizeof enum_q - 1;
     }
     for (size_t i = 0; i < d->nservices; i++, n++) {
         ln[n] = (size_t)snprintf(names[n], sizeof names[n], "%s.local", d->services[i]);
         p[n] = names[n];
+        from[n] = d->learnt[i];
     }
-    for (size_t s = 0; s < d->nso; s++)
+    for (size_t s = 0; s < d->nso; s++) {
         for (size_t k = 0; k < n && d->so[s].s != PLAT_BAD_SOCK; k += 8) /* 8 questions a datagram */
-            send_names(d, s, MDNS_RECORDTYPE_PTR, p + k, ln + k, n - k);
+            send_names(d, s, MDNS_RECORDTYPE_PTR, p + k, ln + k, n - k, FROM_OWN);
+        if (d->so[s].m == PLAT_BAD_SOCK) continue;
+        const char *pm[QNAMES_MAX];
+        size_t lm[QNAMES_MAX], nm = 0;
+        for (size_t k = 0; k < n; k++) {
+            unsigned f = from[k] > d->so[s].mfrom ? from[k] : d->so[s].mfrom;
+            if (!from_m_in(now - f)) continue;
+            pm[nm] = p[k];
+            lm[nm++] = ln[k];
+        }
+        for (size_t k = 0; k < nm; k += 8)
+            send_names(d, s, MDNS_RECORDTYPE_PTR, pm + k, lm + k, nm - k, FROM_M);
+    }
     /* Re-ask from where the last round stopped, from the round's own budget: names that
      * turn up meanwhile have theirs (q_new), so neither can starve the other. */
 #ifdef SNC_TESTING
@@ -490,13 +550,14 @@ static void on_enum(snc_disc *d, int sock, const char *target)
     for (size_t i = 0; i < d->nservices; i++)
         if (ieq(d->services[i], t)) return;
     if (d->nenum >= DISC_ENUM_MAX) return;
+    d->learnt[d->nservices] = d->nround ? d->nround - 1 : 0; /* the round now ending, its 0 */
     memcpy(d->services[d->nservices++], t, l + 1);
     d->nenum++;
     if (d->send_queries && budget_take(&d->q_new)) {
         char q[DISC_SERVICE_LEN + 6];
         const char *qp = q;
         size_t ql = (size_t)snprintf(q, sizeof q, "%s.local", t);
-        send_names(d, (size_t)sock, MDNS_RECORDTYPE_PTR, &qp, &ql, 1);
+        send_names(d, (size_t)sock, MDNS_RECORDTYPE_PTR, &qp, &ql, 1, FROM_OWN);
     }
 }
 
@@ -661,6 +722,24 @@ static int from_link(const snc_disc *d, size_t i, const plat_from *f)
            (!f->ifindex || plat_onlink(d->addrs, d->naddrs, f->ifindex, NULL, f->ip));
 }
 
+/* Read slot i's socket *s, of the pump's budget. */
+static void pump_sock(snc_disc *d, size_t i, plat_sock *s)
+{
+    for (int k = 0; k < READ_BATCH && d->recs < REC_BUDGET && d->cmps < CMP_BUDGET; k++) {
+        plat_from f;
+        long n = plat_recv_from(*s, d->buf, PKT_MAX, &f);
+        if (n < 0) {
+            /* Closed behind our back: drop it. The number may be the application's by
+             * now, so it is not used or closed again. */
+            if (n == PLAT_ERR) *s = PLAT_BAD_SOCK;
+            break;
+        }
+        if (f.port != d->src_port) continue; /* mDNS responses come from port 5353 */
+        if (!from_link(d, i, &f)) continue;
+        handle_packet(d, (int)i, d->buf, (size_t)n);
+    }
+}
+
 void disc_pump(snc_disc *d, uint64_t now)
 {
     int round = now >= d->next_round;
@@ -675,20 +754,10 @@ void disc_pump(snc_disc *d, uint64_t now)
     if (d->nso) d->sock_next = (first + 1) % d->nso;
     for (size_t j = 0; j < d->nso; j++) {
         size_t i = (first + j) % d->nso;
-        if (d->so[i].s == PLAT_BAD_SOCK) continue;
-        for (int k = 0; k < READ_BATCH && d->recs < REC_BUDGET && d->cmps < CMP_BUDGET; k++) {
-            plat_from f;
-            long n = plat_recv_from(d->so[i].s, d->buf, PKT_MAX, &f);
-            if (n < 0) {
-                /* Closed behind our back: drop it. The number may be the application's by
-                 * now, so it is not used or closed again. */
-                if (n == PLAT_ERR) d->so[i].s = PLAT_BAD_SOCK;
-                break;
-            }
-            if (f.port != d->src_port) continue; /* mDNS responses come from port 5353 */
-            if (!from_link(d, i, &f)) continue;
-            handle_packet(d, (int)i, d->buf, (size_t)n);
-        }
+        /* Each socket is read until it fails, the other one's failure notwithstanding: a
+         * closed one is then never closed again under a number reused meanwhile. */
+        if (d->so[i].s != PLAT_BAD_SOCK) pump_sock(d, i, &d->so[i].s);
+        if (d->so[i].m != PLAT_BAD_SOCK) pump_sock(d, i, &d->so[i].m);
     }
     if (round) d->next_round = now + ROUND_MS;
     if (round && d->send_queries) {

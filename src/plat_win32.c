@@ -127,6 +127,15 @@ plat_sock plat_mdns_open(const uint8_t ip[4])
     return s;
 }
 
+/* None on Windows: it cannot bind the group's address, and on 0.0.0.0:5353, shared, which socket
+ * gets a unicast datagram is undefined, so a browse could take unicast meant for Bonjour or the
+ * system's mDNS. The browse asks from its own port alone, as before (plat.h). */
+plat_sock plat_mdns_member_open(const uint8_t ip[4])
+{
+    (void)ip;
+    return PLAT_BAD_SOCK;
+}
+
 int plat_udp_connect4(plat_sock s, const uint8_t ip[4], uint16_t port)
 {
     struct sockaddr_in sa;

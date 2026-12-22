@@ -197,6 +197,13 @@ Everything is prefixed `snc_`. Errors are negative ints, fixed and never renumbe
   enumerating, for `timeout_ms`; both call back once per
   device and interface. Interfaces that come up or change address meanwhile are
   browsed too.
+  Each question is sent from the browse's own port and, on Linux, the PTR
+  questions also from UDP port 5353 (in the round after the browse starts or
+  the type is learnt from the enumeration, then at intervals that double),
+  shared with Avahi and the like, so answers also arrive by multicast,
+  through a host firewall that drops unicast answers to the browse's port but
+  admits mDNS multicast (ufw's default rules do). Windows asks from its own port
+  only.
   Expiry of the timeout is the normal end and returns `SNC_OK`. At most one browse
   runs per context (`SNC_EBUSY`), and up to 512 device-and-interface pairs are
   tracked per call. The instance name is reported verbatim (it, `host`, `label` and

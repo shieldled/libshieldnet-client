@@ -43,6 +43,19 @@ void plat_sock_close(plat_sock s);
  * leaves no socket: PLAT_BAD_SOCK, and the browse goes on without that interface. */
 plat_sock plat_mdns_open(const uint8_t ip[4]);
 
+/* A plat_udp_open socket on UDP port 5353, which it shares with other mDNS sockets on this host
+ * (SO_REUSEADDR; never SO_REUSEPORT, nor exclusive use), joined to 224.0.0.251 on the interface
+ * with address ip and multicast from it with TTL 1, looped back. A query sent from it asks for
+ * a multicast answer (no QU bit), which reaches the host where a firewall drops unicast answers
+ * to a plat_mdns_open socket's port. It is bound to 224.0.0.251, as browsers bind theirs: on
+ * 0.0.0.0, the last socket bound on a shared port takes all its unicast (Linux), and Avahi
+ * would get none of it while the browse runs. On Linux it takes the group's datagrams only
+ * from that interface (IP_MULTICAST_ALL off); it reports the interface a datagram arrived on
+ * (IP_PKTINFO). IP_MULTICAST_ALL (Linux), SO_REUSEADDR, IP_PKTINFO, the bind or the membership
+ * failing, or port 5353 held exclusively by another socket, leaves no socket: PLAT_BAD_SOCK, and the browse goes on with the plat_mdns_open socket alone.
+ * POSIX only: on Windows it is always PLAT_BAD_SOCK (plat_win32.c). */
+plat_sock plat_mdns_member_open(const uint8_t ip[4]);
+
 /* Classify a textual address: returns 4 and fills ip for a dotted-decimal IPv4 address,
  * 6 for a valid IPv6 address (ip untouched), -1 for anything else. */
 int plat_parse_ip(const char *s, uint8_t ip[4]);

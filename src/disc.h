@@ -1,7 +1,8 @@
 /* Copyright (c) 2025-2026 BlackShield LDA
  * SPDX-License-Identifier: Apache-2.0 */
 /*
- * mDNS browse for ShieldLED service types. One socket per up IPv4 interface, opened
+ * mDNS browse for ShieldLED service types. One socket per up IPv4 interface (and on POSIX one
+ * more on port 5353, plat_mdns_member_open), opened
  * and closed as interfaces come, go and change address (looked at once a round);
  * a record is parsed, folded into a small entry table and reported through the emit
  * callback once an instance has its SRV, TXT and an A record. Nothing here blocks or
@@ -51,18 +52,22 @@ snc_disc *disc_new(disc_emit_fn emit, void *ud, int send_queries, uint16_t src_p
  * _services._dns-sd._udp.local, and each answer naming a type "_sled_<family>._udp" (family 1 to
  * 10 letters and digits, in any case; anything else is dropped) is browsed for from then on, up
  * to DISC_ENUM_MAX of them. A type is matched from the record after its answer on; its
- * own PTR question goes out at once on the socket the answer came on, from the round's budget
- * for names just seen, and on every socket from the next round. Call before the first disc_pump. */
+ * own PTR question goes out at once from the own port of the interface the answer came on, from
+ * the round's budget for names just seen, from every interface's own port from the next round,
+ * and from port 5353 in its rounds 1, 3, 7 and so on, counted from the round it was learnt in
+ * or, if later, the round the interface's 5353 socket opened in. Call before the first
+ * disc_pump. */
 void disc_enumerate(snc_disc *d);
 /* Closes the sockets it owns. */
 void disc_free(snc_disc *d);
 /* Add a non-blocking UDP socket seen as ifname. own != 0 hands it to the browse. */
 int disc_add_sock(snc_disc *d, plat_sock s, const char *ifname, int own);
-/* Open one mDNS socket per up IPv4 interface, and from then on follow the interfaces in
- * disc_pump. Returns how many were opened. */
+/* Open one mDNS socket per up IPv4 interface, each with its 5353 socket where that opens, and
+ * from then on follow the interfaces in disc_pump. Returns how many interfaces were opened. */
 int disc_open_ifaces(snc_disc *d);
 size_t disc_nsocks(const snc_disc *d);
 plat_sock disc_sock(const snc_disc *d, size_t i);
+plat_sock disc_member_sock(const snc_disc *d, size_t i);
 /* Read what is queued on every socket and send the periodic queries. Calls emit. */
 void disc_pump(snc_disc *d, uint64_t now_ms);
 
