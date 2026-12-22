@@ -885,7 +885,8 @@ static void loop_main(void *arg)
         }
         dead = c->dead;
         if (!dead) {
-            size_t want = 1 + (c->dj ? disc_nsocks(c->dj) : 0);
+            /* A browse's slot has two sockets: its own port's and 5353's. */
+            size_t want = 1 + (c->dj ? 2 * disc_nsocks(c->dj) : 0);
             for (snc_device *d = c->devs; d; d = d->next) want++;
             if (want > c->socks_cap) {
                 plat_sock *s = realloc(c->socks, want * sizeof *s);
@@ -900,8 +901,11 @@ static void loop_main(void *arg)
                     if (!d->closing && d->state != DEV_ENDED && d->sock != PLAT_BAD_SOCK)
                         c->socks[n++] = d->sock;
                 if (c->dj)
-                    for (size_t i = 0; i < disc_nsocks(c->dj); i++)
+                    for (size_t i = 0; i < disc_nsocks(c->dj); i++) {
                         if (disc_sock(c->dj, i) != PLAT_BAD_SOCK) c->socks[n++] = disc_sock(c->dj, i);
+                        if (disc_member_sock(c->dj, i) != PLAT_BAD_SOCK)
+                            c->socks[n++] = disc_member_sock(c->dj, i);
+                    }
             }
         }
         plat_mutex_unlock(c->mu);

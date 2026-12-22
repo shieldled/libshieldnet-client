@@ -92,6 +92,36 @@ plat_sock plat_mdns_open(const uint8_t ip[4])
     return s;
 }
 
+plat_sock plat_mdns_member_open(const uint8_t ip[4])
+{
+    plat_sock s = plat_udp_open();
+    if (s == PLAT_BAD_SOCK) return PLAT_BAD_SOCK;
+    static const uint8_t group[4] = { 224, 0, 0, 251 };
+    struct ip_mreq mq;
+    memcpy(&mq.imr_multiaddr, group, 4);
+    memcpy(&mq.imr_interface, ip, 4);
+    unsigned char ttl = 1, loop = 1;
+    int on = 1;
+    (void)setsockopt((int)s, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof ttl);
+    (void)setsockopt((int)s, IPPROTO_IP, IP_MULTICAST_LOOP, &loop, sizeof loop);
+    (void)setsockopt((int)s, IPPROTO_IP, IP_MULTICAST_IF, &mq.imr_interface, sizeof mq.imr_interface);
+#ifdef __linux__
+    int off = 0;
+    if (setsockopt((int)s, IPPROTO_IP, IP_MULTICAST_ALL, &off, sizeof off) != 0) {
+        plat_sock_close(s);
+        return PLAT_BAD_SOCK;
+    }
+#endif
+    if (setsockopt((int)s, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on) != 0 ||
+        setsockopt((int)s, IPPROTO_IP, IP_PKTINFO, &on, sizeof on) != 0 ||
+        plat_udp_bind4(s, group, 5353) != 0 || /* the group's address: no unicast to 5353 */
+        setsockopt((int)s, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mq, sizeof mq) != 0) {
+        plat_sock_close(s);
+        return PLAT_BAD_SOCK;
+    }
+    return s;
+}
+
 int plat_udp_connect4(plat_sock s, const uint8_t ip[4], uint16_t port)
 {
     struct sockaddr_in sa;

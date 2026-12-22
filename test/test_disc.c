@@ -1254,7 +1254,8 @@ static int keeps_datagrams(plat_sock s, const uint8_t ip[4], uint16_t port)
 #endif
 
 /* The browse's sockets, one per interface, each have a port no other socket can bind: not
- * on any address, not on the interface's, with or without the options that share one. */
+ * on any address, not on the interface's, with or without the options that share one. Its
+ * socket on port 5353, where it has one, shares that port with SO_REUSEADDR. */
 static int disc_ports_exclusive(void)
 {
     static rec r;
@@ -1281,6 +1282,12 @@ static int disc_ports_exclusive(void)
             CHECK(!port_shared(port, any, rp));
             for (size_t k = 0; k < nif; k++) CHECK(!port_shared(port, f[k].ip, rp));
 #endif
+        }
+        plat_sock m = disc_member_sock(d, i);
+        if (m != PLAT_BAD_SOCK) {
+            uint8_t mip[4];
+            CHECK(plat_udp_local4(m, mip, &port) == 0 && port == 5353);
+            CHECK(port_shared(5353, any, 0)); /* POSIX only: Windows opens none */
         }
         (void)any;
     }
@@ -1477,6 +1484,239 @@ static int disc_real_iface_roundtrip(void)
     CHECK(hit);
     return 0;
 }
+
+/* ---- issue 1: answers that come only by multicast ---------------------------- */
+/* Linux only: the browse has a 5353 socket on POSIX alone (plat_win32.c), and the cases that
+ * count what it sends need the wrapped sendto. */
+#ifdef __linux__
+
+/* A service type of this run's own, "_snce2e<n>._udp", which nothing else on the link browses,
+ * with ".local" and in wire form. */
+static void uniq_type(char svc[48], char svc_local[56], uint8_t qname[64], size_t *qlen)
+{
+    int ll = snprintf(svc, 48, "_snce2e%d", (int)(getpid() % 100000));
+    static const char tail[] = "\4_udp\5local";
+    qname[0] = (uint8_t)ll;
+    memcpy(qname + 1, svc, (size_t)ll);
+    memcpy(qname + 1 + ll, tail, sizeof tail); /* with the root's 0 */
+    *qlen = 1 + (size_t)ll + sizeof tail;
+    snprintf(svc + ll, 48 - (size_t)ll, "._udp");
+    snprintf(svc_local, 56, "%s.local", svc);
+}
+
+/* A same-host mDNS peer on UDP 5353, joined to 224.0.0.251 on the routed interface, that
+ * hears only queries from this host for a service type of its own (svc), which nothing else
+ * on the link browses. As a responder it answers those from port 5353 by multicast to the group,
+ * as the ESP-IDF responder does, and no other: its unicast answers to a query's own port are
+ * what a default-deny host firewall drops. As a listener it counts those that came from port
+ * 5353 with the unicast-response bit clear. */
+typedef struct {
+    int        s;
+    uint8_t    ip[4];
+    char       inst[64];
+    int        answer;
+    char       svc[48];   /* "_snce2e<n>._udp", browsed for */
+    char       svc_local[56];
+    uint8_t    qname[64]; /* the wire form of svc_local */
+    size_t     qlen;
+    atomic_int stop, answered, from5353_qm;
+    uint8_t    local[64][4];
+    int        nlocal;
+} mcast_peer;
+
+static void mcast_peer_run(void *p)
+{
+    mcast_peer *r = p;
+    static uint8_t b[9000];
+    struct sockaddr_in group = { .sin_family = AF_INET, .sin_port = htons(5353) };
+    group.sin_addr.s_addr = htonl(0xE00000FBu);
+    while (!atomic_load(&r->stop)) {
+        struct sockaddr_in from;
+        socklen_t fl = sizeof from;
+        long n = recvfrom(r->s, (char *)b, sizeof b, 0, (struct sockaddr *)&from, &fl);
+        if (n < 12 || (b[2] & 0x80)) continue; /* timeout, or a response */
+        int mine = 0;
+        for (int i = 0; i < r->nlocal; i++) mine |= memcmp(&from.sin_addr, r->local[i], 4) == 0;
+        if (!mine) continue; /* never answer another host */
+        if ((size_t)n < 12 + r->qlen + 4 || memcmp(b + 12, r->qname, r->qlen) != 0) continue;
+        if (ntohs(from.sin_port) != 5353) continue; /* answered by unicast, dropped on the way */
+        if (memcmp(&from.sin_addr, r->ip, 4) == 0 && !(b[12 + r->qlen + 2] & 0x80)) /* the routed one */
+            atomic_fetch_add(&r->from5353_qm, 1);
+        if (!r->answer) continue;
+        const char *txt[] = { "type=s1", NULL };
+        pkt q;
+        pkt_init(&q);
+        add_device(&q, r->svc_local, r->inst, 9000, "snc-e2e.local", r->ip, txt);
+        pkt_done(&q);
+        (void)sendto(r->s, (const char *)q.b, (int)q.n, 0, (struct sockaddr *)&group, sizeof group);
+        atomic_fetch_add(&r->answered, 1);
+    }
+}
+
+/* The peer, on the routed interface; 77 when this host has none to test on. */
+static int mcast_peer_open(mcast_peer *r, unsigned *idx)
+{
+    plat_ifaddr ri;
+    uint8_t ip[4];
+    if (test_routed_iface(ip, &ri) != 0) return 77;
+    if (!(ri.flags & PLAT_IF_UP) || !(ri.flags & PLAT_IF_MULTICAST) ||
+        (ri.flags & (PLAT_IF_LOOPBACK | PLAT_IF_P2P)))
+        return 77;
+    *idx = ri.index;
+    memcpy(r->ip, ip, 4);
+    memcpy(r->local[0], ip, 4);
+    r->nlocal = 1;
+    size_t nha;
+    plat_ifaddr *ha = test_host_addrs(&nha);
+    if (!ha) return 77;
+    for (size_t i = 0; i < nha && r->nlocal < 64; i++) {
+        const uint8_t *a = ha[i].ip;
+        if (a[0] == 127 || memcmp(a, ip, 4) == 0) continue;
+        memcpy(r->local[r->nlocal++], a, 4);
+    }
+    free(ha);
+    size_t nif;
+    plat_iface *f = test_mdns_ifaces(&nif);
+    if (f) {
+        for (size_t i = 16; i < nif; i++)
+            if (f[i].index == *idx) {
+                free(f);
+                return 77; /* beyond the browse's 16 sockets */
+            }
+        free(f);
+    }
+    uniq_type(r->svc, r->svc_local, r->qname, &r->qlen);
+    r->s = socket(AF_INET, SOCK_DGRAM, 0);
+    if (r->s < 0) return 77;
+    int one = 1;
+    unsigned char loop = 1, ttl = 1;
+    struct sockaddr_in any = { .sin_family = AF_INET, .sin_port = htons(5353) };
+    any.sin_addr.s_addr = htonl(INADDR_ANY);
+    struct ip_mreq mq = { 0 };
+    mq.imr_multiaddr.s_addr = htonl(0xE00000FBu);
+    memcpy(&mq.imr_interface, ip, 4);
+    if (setsockopt(r->s, SOL_SOCKET, SO_REUSEADDR, (const char *)&one, sizeof one) != 0 ||
+        bind(r->s, (struct sockaddr *)&any, sizeof any) != 0 ||
+        setsockopt(r->s, IPPROTO_IP, IP_ADD_MEMBERSHIP, (const char *)&mq, sizeof mq) != 0 ||
+        setsockopt(r->s, IPPROTO_IP, IP_MULTICAST_IF, (const char *)&mq.imr_interface,
+                   sizeof mq.imr_interface) != 0 ||
+        setsockopt(r->s, IPPROTO_IP, IP_MULTICAST_LOOP, (const char *)&loop, sizeof loop) != 0 ||
+        setsockopt(r->s, IPPROTO_IP, IP_MULTICAST_TTL, (const char *)&ttl, sizeof ttl) != 0) {
+        fprintf(stderr, "port 5353 or 224.0.0.251 not usable on the routed interface: skipped\n");
+        test_sock_close(r->s);
+        return 77;
+    }
+    test_sock_rcvtimeo(r->s, 100);
+    return 0;
+}
+
+/* Claim 1: a device whose answers reach this host only by multicast to 224.0.0.251:5353
+ * is found. */
+static int issue1_multicast_only_answer(void)
+{
+    static mcast_peer r;
+    memset(&r, 0, sizeof r);
+    unsigned idx = 0;
+    int rc = mcast_peer_open(&r, &idx);
+    if (rc) return rc;
+    r.answer = 1;
+    snprintf(r.inst, sizeof r.inst, "snc-mc-%d", (int)getpid());
+    plat_thread *t = plat_thread_start(mcast_peer_run, &r);
+    CHECK(t);
+    snc_ctx *c = snc_ctx_new(NULL);
+    CHECK(c);
+    static rec rr;
+    memset(&rr, 0, sizeof rr);
+    const char *const types[] = { r.svc };
+    rc = snc_discover_services(c, types, 1, 1200, on_found, &rr);
+    atomic_store(&r.stop, 1);
+    plat_thread_join(t);
+    test_sock_close(r.s);
+    snc_ctx_free(c);
+    char want[16];
+    snprintf(want, sizeof want, "%u.%u.%u.%u", r.ip[0], r.ip[1], r.ip[2], r.ip[3]);
+    int hit = 0;
+    for (int i = 0; i < rr.n; i++)
+        if (strcmp(rr.f[i].instance, r.inst) == 0 && strcmp(rr.f[i].addr, want) == 0 &&
+            rr.f[i].port == 9000 && idx != 0 && test_if_index(rr.f[i].ifname) == idx)
+            hit = 1;
+    CHECK(rc == SNC_OK);
+    CHECK(hit); /* issue 1: no answer reached the browse */
+    CHECK(atomic_load(&r.answered) > 0);
+    return 0;
+}
+
+/* Claim 2: the browse also asks from port 5353, with the unicast-response bit clear. */
+static int issue1_queries_from_5353(void)
+{
+    static mcast_peer r;
+    memset(&r, 0, sizeof r);
+    unsigned idx = 0;
+    int rc = mcast_peer_open(&r, &idx);
+    if (rc) return rc;
+    plat_thread *t = plat_thread_start(mcast_peer_run, &r);
+    CHECK(t);
+    snc_ctx *c = snc_ctx_new(NULL);
+    CHECK(c);
+    static rec rr;
+    memset(&rr, 0, sizeof rr);
+    const char *const types[] = { r.svc };
+    rc = snc_discover_services(c, types, 1, 1200, on_found, &rr);
+    atomic_store(&r.stop, 1);
+    plat_thread_join(t);
+    test_sock_close(r.s);
+    snc_ctx_free(c);
+    CHECK(rc == SNC_OK);
+    CHECK(atomic_load(&r.from5353_qm)); /* issue 1: no question came from port 5353 */
+    return 0;
+}
+
+/* Guard: another program's socket on 0.0.0.0:5353 (SO_REUSEADDR, as Avahi binds) keeps the
+ * unicast sent to this host's port 5353 while a browse is open: on Linux the last socket bound
+ * on such a shared port would take all of it. */
+static int issue1_unicast_5353_untouched(void)
+{
+    uint8_t ip[4];
+    plat_ifaddr ri;
+    if (test_routed_iface(ip, &ri) != 0) return 77;
+    int one = 1, other = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in any = { .sin_family = AF_INET, .sin_port = htons(5353) };
+    any.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (other < 0 || setsockopt(other, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one) != 0 ||
+        bind(other, (struct sockaddr *)&any, sizeof any) != 0) {
+        if (other >= 0) test_sock_close(other);
+        return 77; /* 5353 not shareable here */
+    }
+    test_sock_rcvtimeo(other, 500);
+    static rec rr;
+    memset(&rr, 0, sizeof rr);
+    const char *const svc[] = { "_sled_s1._udp" };
+    snc_disc *d = disc_new(on_found, &rr, 0, 5353, svc, 1);
+    CHECK(d && disc_open_ifaces(d) > 0);
+    size_t nm = 0;
+    for (size_t i = 0; i < disc_nsocks(d); i++) nm += disc_member_sock(d, i) != PLAT_BAD_SOCK;
+    if (nm == 0) {
+        disc_free(d);
+        test_sock_close(other);
+        return 77; /* no 5353 socket of the browse's here */
+    }
+    int tx = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in to = { .sin_family = AF_INET, .sin_port = htons(5353) };
+    memcpy(&to.sin_addr, ip, 4);
+    CHECK(tx >= 0 && sendto(tx, "snc-uni", 7, 0, (struct sockaddr *)&to, sizeof to) == 7);
+    char b[16];
+    long n;
+    do
+        n = recv(other, b, sizeof b, 0);
+    while (n >= 0 && !(n == 7 && memcmp(b, "snc-uni", 7) == 0)); /* other mDNS traffic */
+    disc_free(d);
+    test_sock_close(tx);
+    test_sock_close(other);
+    CHECK(n == 7); /* the browse's 5353 socket took it */
+    return 0;
+}
+
+#endif /* __linux__ */
 
 /* ---- flood bounds ----------------------------------------------------------- */
 
@@ -1976,6 +2216,11 @@ static struct {
     size_t n;
 } g_sends[SENDS_MAX]; /* the first SENDS_MAX datagrams, each cut to 512 octets */
 static atomic_int g_nsends;
+/* Datagrams carrying the wire name g_cname: from socket g_csock, or when that is -1 from any
+ * socket bound to port 5353. */
+static uint8_t    g_cname[64];
+static size_t     g_cname_n;
+static atomic_int g_csock = -1, g_counted;
 
 ssize_t __real_sendto(int s, const void *b, size_t n, int flags, const struct sockaddr *to,
                       socklen_t tl);
@@ -1986,6 +2231,14 @@ ssize_t __wrap_sendto(int s, const void *b, size_t n, int flags, const struct so
 {
     static const char want[] = "\x08realhost\x05local\x00\x00\x01"; /* the name, then type A */
     if (has_bytes(b, (long)n, want, sizeof want - 1)) atomic_fetch_add(&a_queries, 1);
+    if (g_cname_n && has_bytes(b, (long)n, (const char *)g_cname, g_cname_n)) {
+        int cs = atomic_load(&g_csock);
+        struct sockaddr_in la;
+        socklen_t ll = sizeof la;
+        if (cs >= 0 ? s == cs
+                    : getsockname(s, (struct sockaddr *)&la, &ll) == 0 && ntohs(la.sin_port) == 5353)
+            atomic_fetch_add(&g_counted, 1);
+    }
     atomic_store(&g_sent_on, s);
     int k = atomic_load(&g_nsends);
     if (k < SENDS_MAX) {
@@ -2484,6 +2737,16 @@ plat_sock __wrap_plat_mdns_open(const uint8_t ip[4])
     return l.rx;
 }
 
+/* The faked interfaces have no 5353 socket: the cases count and feed the sockets above alone. */
+plat_sock __real_plat_mdns_member_open(const uint8_t ip[4]);
+plat_sock __wrap_plat_mdns_member_open(const uint8_t ip[4]);
+static atomic_int g_member_fail; /* not 0: it opens none */
+plat_sock __wrap_plat_mdns_member_open(const uint8_t ip[4])
+{
+    if (g_fake_open || atomic_load(&g_member_fail)) return PLAT_BAD_SOCK;
+    return __real_plat_mdns_member_open(g_open_as[0] ? g_open_as : ip);
+}
+
 void __real_plat_sock_close(plat_sock s);
 void __wrap_plat_sock_close(plat_sock s);
 void __wrap_plat_sock_close(plat_sock s)
@@ -2495,6 +2758,230 @@ void __wrap_plat_sock_close(plat_sock s)
         }
     __real_plat_sock_close(s);
 }
+
+#ifdef __linux__
+/* A browse of this run's own type on the real interfaces, its datagrams naming it counted
+ * (g_counted) from g_csock. 77 when no interface has a 5353 socket. */
+static snc_disc *count_open(rec *r, char svc[48], size_t *nm)
+{
+    char svc_local[56];
+    uint8_t q[64];
+    size_t ql;
+    uniq_type(svc, svc_local, q, &ql);
+    memcpy(g_cname, q, ql);
+    g_cname_n = ql;
+    atomic_store(&g_csock, -1);
+    atomic_store(&g_counted, 0);
+    const char *const types[] = { svc };
+    snc_disc *d = disc_new(on_found, r, 1, 5353, types, 1);
+    if (!d) return NULL;
+    disc_open_ifaces(d);
+    *nm = 0;
+    for (size_t i = 0; i < disc_nsocks(d); i++) *nm += disc_member_sock(d, i) != PLAT_BAD_SOCK;
+    return d;
+}
+
+/* Pump d at now, which starts no round, as its sockets become readable, until done(d) or 2 s. */
+static int pump_until(snc_disc *d, uint64_t now, int (*done)(snc_disc *))
+{
+    for (uint64_t end = plat_mono_ms() + 2000; !done(d) && plat_mono_ms() < end;) {
+        plat_sock ss[32];
+        int rd[32], n = 0;
+        for (size_t i = 0; i < disc_nsocks(d); i++) {
+            if (disc_sock(d, i) != PLAT_BAD_SOCK) ss[n++] = disc_sock(d, i);
+            if (disc_member_sock(d, i) != PLAT_BAD_SOCK) ss[n++] = disc_member_sock(d, i);
+        }
+        (void)plat_poll(ss, n, 50, rd);
+        disc_pump(d, now);
+    }
+    return done(d);
+}
+
+/* Datagrams sent from d's own-port sockets carrying the n octets at b. */
+static int sent_from_own(snc_disc *d, const char *b, size_t n)
+{
+    int k = 0;
+    for (int j = 0; j < atomic_load(&g_nsends); j++)
+        for (size_t i = 0; i < disc_nsocks(d); i++)
+            k += disc_sock(d, i) != PLAT_BAD_SOCK && g_sends[j].s == (int)disc_sock(d, i) &&
+                 has_bytes(g_sends[j].b, (long)g_sends[j].n, b, n);
+    return k;
+}
+
+static int g_wait_followups; /* followups_reached: the follow-ups to wait for */
+static int followups_reached(snc_disc *d)
+{
+    disc_stats st;
+    disc_get_stats(d, &st);
+    return (int)st.followups >= g_wait_followups;
+}
+
+/* Guard: a querier on 5353 asks again at intervals that at least double (RFC 6762 5.2). Over
+ * 16 one-second rounds each interface asks from 5353 in rounds 1, 3, 7 and 15 only: the first
+ * question goes out from its own port alone. */
+static int issue1_5353_backoff(void)
+{
+    static rec r;
+    memset(&r, 0, sizeof r);
+    char svc[48];
+    size_t nm;
+    snc_disc *d = count_open(&r, svc, &nm);
+    CHECK(d);
+    if (nm == 0) {
+        disc_free(d);
+        return 77; /* no 5353 socket here */
+    }
+    int per[16], wrong = 0;
+    for (int k = 0; k < 16; k++) {
+        int before = atomic_load(&g_counted);
+        disc_pump(d, (uint64_t)k * 1000);
+        per[k] = atomic_load(&g_counted) - before;
+        int want = (k == 1 || k == 3 || k == 7 || k == 15) ? (int)nm : 0;
+        if (per[k] != want) {
+            fprintf(stderr, "round %d asked from 5353 %d times, not %d\n", k, per[k], want);
+            wrong++;
+        }
+    }
+    disc_free(d);
+    g_cname_n = 0;
+    CHECK(wrong == 0);
+    return 0;
+}
+
+/* Guard: a 5353 socket that did not open is opened again in a later round, here round 3, and
+ * asks in the round after, its rounds counted from then: round 4, which a count from the
+ * browse's start skips. */
+static int issue1_5353_reopened(void)
+{
+    static rec r;
+    memset(&r, 0, sizeof r);
+    char svc[48];
+    size_t nm;
+    snc_disc *d = count_open(&r, svc, &nm); /* can a 5353 socket open here at all? */
+    CHECK(d);
+    disc_free(d);
+    if (nm == 0) return 77;
+    atomic_store(&g_member_fail, 1);
+    d = count_open(&r, svc, &nm);
+    CHECK(d && nm == 0);
+    disc_pump(d, 0);
+    disc_pump(d, 1000);
+    disc_pump(d, 2000);
+    CHECK(atomic_load(&g_counted) == 0);
+    atomic_store(&g_member_fail, 0);
+    disc_pump(d, 3000); /* the round reopens it: its own round 0, from its own port alone */
+    size_t now_m = 0;
+    for (size_t i = 0; i < disc_nsocks(d); i++) now_m += disc_member_sock(d, i) != PLAT_BAD_SOCK;
+    int at_open = atomic_load(&g_counted);
+    disc_pump(d, 4000); /* its round 1 */
+    int asked = atomic_load(&g_counted);
+    disc_free(d);
+    g_cname_n = 0;
+    CHECK(now_m > 0); /* opened again */
+    CHECK(at_open == 0);
+    CHECK(asked == (int)now_m);
+    return 0;
+}
+
+/* Guard: a follow-up goes out from the own port alone. An answer by multicast that gives one
+ * instance's PTR and TXT but no SRV, and another's PTR, SRV and TXT but no address, makes the
+ * browse ask for the SRV and the address, and the sockets on port 5353 send only the PTR
+ * questions of rounds 1 and 3 (issue1_5353_backoff), none of the follow-ups. */
+static int issue1_followup_own_port(void)
+{
+    static mcast_peer pr;
+    memset(&pr, 0, sizeof pr);
+    unsigned idx = 0;
+    int rc = mcast_peer_open(&pr, &idx);
+    if (rc) return rc;
+    static rec r;
+    memset(&r, 0, sizeof r);
+    char svc[48];
+    size_t nm;
+    snc_disc *d = count_open(&r, svc, &nm);
+    CHECK(d);
+    if (nm == 0) {
+        disc_free(d);
+        test_sock_close(pr.s);
+        return 77;
+    }
+    disc_pump(d, 0);
+    char svc_local[56], fqn[128], fqn2[128], host[64];
+    snprintf(svc_local, sizeof svc_local, "%s.local", svc);
+    snprintf(fqn, sizeof fqn, "snc-fu-%d.%s", (int)getpid(), svc_local);
+    snprintf(fqn2, sizeof fqn2, "snc-fa-%d.%s", (int)getpid(), svc_local);
+    snprintf(host, sizeof host, "h-%d.%s", (int)getpid(), svc_local); /* names the type: counted */
+    const char *txt[] = { "type=s1", NULL };
+    static pkt q;
+    pkt_init(&q);
+    add_ptr(&q, svc_local, fqn);
+    add_txt(&q, fqn, txt);
+    add_ptr(&q, svc_local, fqn2);
+    add_srv(&q, fqn2, 9000, host);
+    add_txt(&q, fqn2, txt);
+    pkt_done(&q);
+    struct sockaddr_in group = { .sin_family = AF_INET, .sin_port = htons(5353) };
+    group.sin_addr.s_addr = htonl(0xE00000FBu);
+    atomic_store(&g_nsends, 0);
+    CHECK(sendto(pr.s, (const char *)q.b, (int)q.n, 0, (struct sockaddr *)&group, sizeof group) ==
+          (long)q.n);
+    atomic_store(&g_counted, 0); /* the peer's answer, from its own socket on 5353 */
+    g_wait_followups = 2;
+    (void)pump_until(d, 100, followups_reached); /* before round 1 */
+    disc_stats st;
+    disc_get_stats(d, &st);
+    char l1[24], l2[24];
+    int n1 = snprintf(l1, sizeof l1, "snc-fu-%d", (int)getpid());
+    int n2 = snprintf(l2, sizeof l2, "h-%d", (int)getpid());
+    int own_srv = sent_from_own(d, l1, (size_t)n1), own_a = sent_from_own(d, l2, (size_t)n2);
+    for (uint64_t now = 1000; now <= 3000; now += 1000) disc_pump(d, now); /* re-asked */
+    disc_stats end;
+    disc_get_stats(d, &end);
+    int asked = atomic_load(&g_counted);
+    disc_free(d);
+    g_cname_n = 0;
+    test_sock_close(pr.s);
+    CHECK(st.followups >= 2); /* the SRV and the address were asked for */
+    CHECK(own_srv >= 1 && own_a >= 1); /* from the own port */
+    CHECK(end.followups > st.followups); /* and asked again */
+    /* PTR questions from 5353 in rounds 1 and 3; none of the follow-ups */
+    if (asked != (int)(2 * nm)) fprintf(stderr, "sent from 5353 %d times, not 2 x %zu\n", asked, nm);
+    CHECK(asked == (int)(2 * nm));
+    return 0;
+}
+
+/* Guard: a slot whose own socket has failed still asks from its 5353 socket. */
+static int issue1_own_socket_failed(void)
+{
+    static rec r;
+    memset(&r, 0, sizeof r);
+    char svc[48];
+    size_t nm;
+    snc_disc *d = count_open(&r, svc, &nm);
+    CHECK(d);
+    size_t i = 0;
+    while (i < disc_nsocks(d) && disc_member_sock(d, i) == PLAT_BAD_SOCK) i++;
+    if (i == disc_nsocks(d)) {
+        disc_free(d);
+        return 77;
+    }
+    disc_pump(d, 0);
+    atomic_store(&g_csock, (int)disc_member_sock(d, i));
+    atomic_store(&g_counted, 0);
+    atomic_store(&plat_test_recv_sock, (intptr_t)disc_sock(d, i));
+    atomic_store(&plat_test_recv_errno, EBADF);
+    disc_pump(d, 1000); /* reads the own socket, which fails, then round 1 asks */
+    atomic_store(&plat_test_recv_errno, 0);
+    atomic_store(&plat_test_recv_sock, (intptr_t)PLAT_BAD_SOCK);
+    CHECK(disc_sock(d, i) == PLAT_BAD_SOCK);
+    int asked = atomic_load(&g_counted);
+    disc_free(d);
+    g_cname_n = 0;
+    atomic_store(&g_csock, -1);
+    CHECK(asked == 1);
+    return 0;
+}
+#endif
 
 static int opened_for(int i, unsigned net) /* g_open[i] is open, for 127.<net>.0.1 */
 {
@@ -3043,6 +3530,83 @@ static int asked(int from, plat_sock s, const char *n)
     return k;
 }
 
+/* Claim 3: a type learnt from the enumeration is asked for from port 5353 in the round after it
+ * is learnt, its own round 1, then in its rounds 3, 7 and so on, as goshieldnet browses each type
+ * it learns from when it learns it. Behind a firewall that drops unicast, a device of a type only
+ * the enumeration names (the reference board's _sled_s3) is then found within a 3 s browse. */
+static char g_learnt[32]; /* type_asked: the type */
+static int type_asked(snc_disc *d)
+{
+    for (size_t i = 0; i < disc_nsocks(d); i++)
+        if (disc_sock(d, i) != PLAT_BAD_SOCK && asked(0, disc_sock(d, i), g_learnt)) return 1;
+    return 0;
+}
+
+static int issue1_enum_learnt_from_5353(void)
+{
+    static mcast_peer pr;
+    memset(&pr, 0, sizeof pr);
+    unsigned idx = 0;
+    int rc = mcast_peer_open(&pr, &idx);
+    if (rc) return rc;
+    static rec r;
+    memset(&r, 0, sizeof r);
+    char svc[48];
+    size_t nm;
+    snc_disc *d = count_open(&r, svc, &nm);
+    CHECK(d);
+    if (nm == 0) {
+        disc_free(d);
+        test_sock_close(pr.s);
+        return 77;
+    }
+    disc_enumerate(d);
+    snprintf(g_learnt, sizeof g_learnt, "_sled_q%d._udp", (int)(getpid() % 100000));
+    char tl[40];
+    snprintf(tl, sizeof tl, "%s.local", g_learnt);
+    g_cname_n = 0; /* count datagrams naming the learnt type */
+    for (const char *p = tl; *p;) {
+        size_t l = strcspn(p, ".");
+        g_cname[g_cname_n++] = (uint8_t)l;
+        memcpy(g_cname + g_cname_n, p, l);
+        g_cname_n += l;
+        p += l + (p[l] == '.');
+    }
+    g_cname[g_cname_n++] = 0;
+    disc_pump(d, 0);
+    disc_pump(d, 1000); /* round 1: the enumeration from 5353 */
+    static pkt q;
+    pkt_init(&q);
+    add_ptr(&q, ENUM, tl);
+    pkt_done(&q);
+    struct sockaddr_in group = { .sin_family = AF_INET, .sin_port = htons(5353) };
+    group.sin_addr.s_addr = htonl(0xE00000FBu);
+    atomic_store(&g_nsends, 0);
+    atomic_store(&g_counted, 0);
+    CHECK(sendto(pr.s, (const char *)q.b, (int)q.n, 0, (struct sockaddr *)&group, sizeof group) ==
+          (long)q.n);
+    int learnt = pump_until(d, 1001, type_asked); /* asked for at once, from the own port */
+    int at_learn = atomic_load(&g_counted); /* the peer's answer named it, from 5353 */
+    atomic_store(&g_counted, 0);
+    disc_pump(d, 2000);
+    int r1 = atomic_load(&g_counted);
+    disc_pump(d, 3000);
+    int r2 = atomic_load(&g_counted);
+    disc_pump(d, 4000);
+    int r3 = atomic_load(&g_counted);
+    disc_free(d);
+    g_cname_n = 0;
+    test_sock_close(pr.s);
+    CHECK(learnt);
+    CHECK(at_learn == 1); /* and the browse not, until its next round */
+    if (r1 != (int)nm || r2 != (int)nm || r3 != (int)(2 * nm))
+        fprintf(stderr, "from 5353 by rounds 2, 3, 4: %d %d %d, %zu sockets\n", r1, r2, r3, nm);
+    CHECK(r1 == (int)nm); /* issue 1: the learnt type waited for the browse's round 3 */
+    CHECK(r2 == (int)nm);
+    CHECK(r3 == (int)(2 * nm));
+    return 0;
+}
+
 /* Every round asks every socket, one opened during the browse included, for the service types;
  * a type the enumeration names is asked for at once on the socket the answer came on, and
  * every one of DISC_ENUM_MAX is asked for each round. */
@@ -3165,6 +3729,14 @@ int main(int argc, char **argv)
         { "disc_iface_queries", disc_iface_queries },
         { "disc_iface_up_in_loop", disc_iface_up_in_loop },
 #ifdef __linux__
+        { "issue1_multicast_only_answer", issue1_multicast_only_answer },
+        { "issue1_queries_from_5353", issue1_queries_from_5353 },
+        { "issue1_5353_backoff", issue1_5353_backoff },
+        { "issue1_5353_reopened", issue1_5353_reopened },
+        { "issue1_own_socket_failed", issue1_own_socket_failed },
+        { "issue1_followup_own_port", issue1_followup_own_port },
+        { "issue1_enum_learnt_from_5353", issue1_enum_learnt_from_5353 },
+        { "issue1_unicast_5353_untouched", issue1_unicast_5353_untouched },
         { "disc_asks_for_missing_address", disc_asks_for_missing_address },
         { "disc_enum_queries", disc_enum_queries },
 #endif

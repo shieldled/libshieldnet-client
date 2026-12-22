@@ -5,6 +5,35 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html); the ABI
 rules are in `docs/abi.md`.
 
+## [Unreleased]
+
+- **`snc_discover` and `snc_discover_services` find devices behind a host firewall that
+  drops unsolicited inbound UDP** (such as `ufw` with its default deny incoming), on
+  Linux. The browse asked only from a port of its own, and a device answers such a
+  question by unicast to that port, which the firewall dropped, so the browse found
+  nothing. Each of the browse's PTR questions now also goes out from UDP port 5353, in its
+  rounds 1, 3, 7, 15 and so on (intervals that double, RFC 6762 section 5.2), counted on each
+  interface from when its 5353 socket opened (the start of the browse, as a rule) or, for a
+  type learnt from the enumeration (such as the reference board's `_sled_s3`), from when it
+  was learnt if that is later, and devices answer them by multicast. Behind such a firewall a
+  device of a type asked for from the start appears after about a second, and one of a learnt
+  type after two to three: browse for at least 3 s (`snc-discover`'s default). Each browse
+  starts this schedule over, and its repeats carry no known answers, so an application that
+  browses again and again makes devices multicast their answers about once a browse.
+  Follow-up questions (SRV, TXT, address) still go out from the browse's own port only: a
+  device that does not put those records in its PTR answer (ShieldLED boards do) is not
+  completed through such a firewall. The socket for this, one per
+  interface, shares the port with other mDNS software that sets `SO_REUSEADDR` (Avahi,
+  mDNSResponder and browsers do; a program that binds port 5353 without it cannot start
+  while a browse runs), is bound to 224.0.0.251 so it takes none of their unicast, and joins
+  224.0.0.251. The firewall must
+  admit UDP to 224.0.0.251:5353, as ufw's default rules do; a rule you added allowing
+  inbound UDP from source port 5353 is then no longer needed for devices that put their SRV,
+  TXT and A records in their PTR answer, where port 5353 can be shared. Where port 5353 cannot be
+  shared, the browse asks from its own port alone and tries 5353 again every round.
+  Windows is unchanged: it asks from its own port only, so a firewall there must still
+  admit UDP from source port 5353. Same ABI.
+
 ## [1.0.2] - 2026-12-06
 
 - **`snc_discover` finds devices of every ShieldLED family** (sled 8): each round also
