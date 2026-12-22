@@ -34,6 +34,16 @@ rules are in `docs/abi.md`.
   Windows is unchanged: it asks from its own port only, so a firewall there must still
   admit UDP from source port 5353. Same ABI.
 
+- **`snc_discover` and `snc_discover_services` ignore mDNS records with TTL 0.** A device
+  that withdraws its records (for example a `zeroconf` responder unregistering on shutdown)
+  sends them again with TTL 0, a goodbye (RFC 6762 section 10.1). The browse read such a
+  record as a live answer, so a goodbye that reached it before the device's live answer
+  could report the device as found, or complete it with a withdrawn SRV, TXT or address.
+  Goodbyes are multicast to 224.0.0.251:5353, so this matters where the browse hears that
+  port. Every record type is covered, the service-type enumeration's included: a type
+  named only with TTL 0 is not browsed. A device already reported in a browse is still
+  reported once and not withdrawn. Same ABI.
+
 ## [1.0.2] - 2026-12-06
 
 - **`snc_discover` finds devices of every ShieldLED family** (sled 8): each round also

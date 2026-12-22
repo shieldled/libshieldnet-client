@@ -601,11 +601,12 @@ static int rec_cb(int sock, const struct sockaddr *from, size_t addrlen, mdns_en
                   size_t size, size_t name_offset, size_t name_length, size_t record_offset,
                   size_t record_length, void *user_data)
 {
-    (void)from; (void)addrlen; (void)entry_type; (void)query_id; (void)rclass; (void)ttl;
+    (void)from; (void)addrlen; (void)entry_type; (void)query_id; (void)rclass;
     (void)name_length;
     snc_disc *d = user_data;
     if (d->cmps >= CMP_HARD) return 1; /* stop parsing this datagram */
     d->recs++;
+    if (ttl == 0) return 0; /* a goodbye: the record is withdrawn (RFC 6762 10.1) */
     if ((rtype == MDNS_RECORDTYPE_A) != (d->pass == 1)) return 0;
     if (!name_ok(data, size, name_offset)) return 0;
     char nbuf[NAME_MAX_], tbuf[NAME_MAX_], name[NAME_MAX_];

@@ -323,7 +323,8 @@ SNC_API void snc_ctx_free(snc_ctx *ctx);
  * on the I/O thread for each device seen. IPv4 (A records) only, one address per interface: the first seen. The
  * instance name is reported verbatim. A device seen on two interfaces is reported once
  * per interface (snc_found.ifname). A device is reported once, when its SRV, TXT and A
- * records are all known; one that never gets a TXT or an A record is not reported.
+ * records are all known; one that never gets a TXT or an A record is not reported. Records
+ * with TTL 0, goodbyes (RFC 6762 section 10.1), are ignored.
  * The interfaces are looked at again every second: one that comes up, gets its first address
  * or has its address replaced during the call is browsed from then on, and what was reported
  * on it is not reported again (an interface that goes away and comes back is the same one if
