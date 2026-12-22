@@ -396,6 +396,8 @@ if(SNC_TESTING)
     target_link_options(test_disc PRIVATE -Wl,--wrap=plat_mdns_open -Wl,--wrap=plat_mdns_member_open
                         -Wl,--wrap=plat_sock_close)
     set(_snc_disc_cases disc_parse_txt disc_instance_verbatim disc_service_filter disc_custom_services
+              issue3_goodbye_not_reported issue3_goodbye_a_not_completing issue3_goodbye_srv_not_completing
+              issue3_goodbye_txt_not_completing issue3_live_beside_goodbye
               disc_services_args disc_enum_family disc_enum_other_types disc_enum_bounded
               disc_enum_silent disc_per_interface
               disc_record_order disc_deadlk_in_callback disc_busy

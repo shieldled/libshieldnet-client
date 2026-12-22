@@ -53,13 +53,15 @@ static void put_name(pkt *p, const char *name)
     p->b[p->n++] = 0;
 }
 
+static unsigned g_ttl = 120; /* of the records rr_hdr writes */
+
 /* After the name: type, class, ttl, a patched rdlen. Returns the rdata start offset. */
 static size_t rr_hdr(pkt *p, unsigned type)
 {
     put16(p, type);
     put16(p, 0x8001);
     put16(p, 0);
-    put16(p, 120); /* ttl */
+    put16(p, g_ttl); /* ttl */
     put16(p, 0);   /* rdlen, patched */
     p->an++;
     return p->n;
@@ -322,6 +324,137 @@ static int disc_instance_verbatim(void)
     CHECK(find(&r, "sled-kitchen", NULL) >= 0);
     CHECK(find(&r, uuid, NULL) >= 0);
     CHECK(find(&r, "  Padded Name ", NULL) >= 0);
+    snc_ctx_free(c);
+    plat_sock_close(l.rx);
+    return 0;
+}
+
+/* Issue 3, claim 1: a goodbye, an instance's PTR, SRV, TXT and A records re-sent with TTL 0
+ * (RFC 6762 10.1), is not reported as a device found. */
+static int issue3_goodbye_not_reported(void)
+{
+    snc_ctx *c = snc_ctx_new(NULL);
+    lsock l;
+    CHECK(c && lsock_open(&l) == 0);
+    const uint8_t ip[4] = { 10, 0, 0, 7 };
+    const char *txt[] = { "type=s1", NULL };
+    pkt p;
+    pkt_init(&p);
+    g_ttl = 0;
+    add_device(&p, S1, "sled-leaving", 9000, "bye.local", ip, txt);
+    g_ttl = 120;
+    CHECK(send_pkt(&l, &p) == 0);
+    rec r = { .n = 0 };
+    const char *names[] = { "testif" };
+    CHECK(browse(c, &l, names, 1, &r) == 0);
+    CHECK(find(&r, "sled-leaving", NULL) < 0); /* issue 3: the goodbye was reported */
+    snc_ctx_free(c);
+    plat_sock_close(l.rx);
+    return 0;
+}
+
+/* Issue 3, claim 2: a TTL-0 A record does not complete an entry whose PTR, SRV and TXT came
+ * live. */
+static int issue3_goodbye_a_not_completing(void)
+{
+    snc_ctx *c = snc_ctx_new(NULL);
+    lsock l;
+    CHECK(c && lsock_open(&l) == 0);
+    const uint8_t ip[4] = { 10, 0, 0, 8 };
+    const char *txt[] = { "type=s1", NULL };
+    pkt p;
+    pkt_init(&p);
+    add_ptr(&p, S1, "sled-half._sled_s1._udp.local");
+    add_srv(&p, "sled-half._sled_s1._udp.local", 9000, "half.local");
+    add_txt(&p, "sled-half._sled_s1._udp.local", txt);
+    g_ttl = 0;
+    add_a(&p, "half.local", ip);
+    g_ttl = 120;
+    CHECK(send_pkt(&l, &p) == 0);
+    rec r = { .n = 0 };
+    const char *names[] = { "testif" };
+    CHECK(browse(c, &l, names, 1, &r) == 0);
+    CHECK(find(&r, "sled-half", NULL) < 0); /* issue 3: completed by a withdrawn address */
+    snc_ctx_free(c);
+    plat_sock_close(l.rx);
+    return 0;
+}
+
+/* Issue 3, claim 2, a second record type: a TTL-0 SRV does not complete an entry whose PTR,
+ * TXT and A came live. */
+static int issue3_goodbye_srv_not_completing(void)
+{
+    snc_ctx *c = snc_ctx_new(NULL);
+    lsock l;
+    CHECK(c && lsock_open(&l) == 0);
+    const uint8_t ip[4] = { 10, 0, 0, 10 };
+    const char *txt[] = { "type=s1", NULL };
+    pkt p;
+    pkt_init(&p);
+    add_ptr(&p, S1, "sled-nosrv._sled_s1._udp.local");
+    g_ttl = 0;
+    add_srv(&p, "sled-nosrv._sled_s1._udp.local", 9000, "nosrv.local");
+    g_ttl = 120;
+    add_txt(&p, "sled-nosrv._sled_s1._udp.local", txt);
+    add_a(&p, "nosrv.local", ip);
+    CHECK(send_pkt(&l, &p) == 0);
+    rec r = { .n = 0 };
+    const char *names[] = { "testif" };
+    CHECK(browse(c, &l, names, 1, &r) == 0);
+    CHECK(find(&r, "sled-nosrv", NULL) < 0); /* issue 3: completed by a withdrawn SRV */
+    snc_ctx_free(c);
+    plat_sock_close(l.rx);
+    return 0;
+}
+
+/* Issue 3, claim 2, a third record type: a TTL-0 TXT does not complete an entry whose PTR, SRV
+ * and A came live. */
+static int issue3_goodbye_txt_not_completing(void)
+{
+    snc_ctx *c = snc_ctx_new(NULL);
+    lsock l;
+    CHECK(c && lsock_open(&l) == 0);
+    const uint8_t ip[4] = { 10, 0, 0, 11 };
+    const char *txt[] = { "type=s1", NULL };
+    pkt p;
+    pkt_init(&p);
+    add_ptr(&p, S1, "sled-notxt._sled_s1._udp.local");
+    add_srv(&p, "sled-notxt._sled_s1._udp.local", 9000, "notxt.local");
+    g_ttl = 0;
+    add_txt(&p, "sled-notxt._sled_s1._udp.local", txt);
+    g_ttl = 120;
+    add_a(&p, "notxt.local", ip);
+    CHECK(send_pkt(&l, &p) == 0);
+    rec r = { .n = 0 };
+    const char *names[] = { "testif" };
+    CHECK(browse(c, &l, names, 1, &r) == 0);
+    CHECK(find(&r, "sled-notxt", NULL) < 0); /* issue 3: completed by a withdrawn TXT */
+    snc_ctx_free(c);
+    plat_sock_close(l.rx);
+    return 0;
+}
+
+/* Guard: in the same datagram as a goodbye, a device whose records have the smallest live TTL,
+ * 1, is still found: only TTL 0 is a goodbye, and the rest of the datagram is still read. */
+static int issue3_live_beside_goodbye(void)
+{
+    snc_ctx *c = snc_ctx_new(NULL);
+    lsock l;
+    CHECK(c && lsock_open(&l) == 0);
+    const uint8_t ip[4] = { 10, 0, 0, 9 };
+    const char *txt[] = { "type=s1", NULL };
+    pkt p;
+    pkt_init(&p);
+    g_ttl = 0;
+    add_device(&p, S1, "sled-leaving", 9000, "bye.local", ip, txt);
+    g_ttl = 1;
+    add_device(&p, S1, "sled-staying", 9000, "stay.local", ip, txt);
+    g_ttl = 120;
+    CHECK(send_pkt(&l, &p) == 0);
+    rec r = { .n = 0 };
+    const char *names[] = { "testif" };
+    CHECK(browse(c, &l, names, 1, &r) == 0);
+    CHECK(find(&r, "sled-staying", NULL) >= 0);
     snc_ctx_free(c);
     plat_sock_close(l.rx);
     return 0;
@@ -3677,6 +3810,11 @@ int main(int argc, char **argv)
     } cases[] = {
         { "disc_parse_txt", disc_parse_txt },
         { "disc_instance_verbatim", disc_instance_verbatim },
+        { "issue3_goodbye_not_reported", issue3_goodbye_not_reported },
+        { "issue3_goodbye_a_not_completing", issue3_goodbye_a_not_completing },
+        { "issue3_goodbye_srv_not_completing", issue3_goodbye_srv_not_completing },
+        { "issue3_goodbye_txt_not_completing", issue3_goodbye_txt_not_completing },
+        { "issue3_live_beside_goodbye", issue3_live_beside_goodbye },
         { "disc_service_filter", disc_service_filter },
         { "disc_custom_services", disc_custom_services },
         { "disc_services_args", disc_services_args },
